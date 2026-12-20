@@ -1,3 +1,7 @@
+<<<<<<< HEAD
 bin/
 *.test
 *.out
+=======
+dist/
+>>>>>>> origin/master

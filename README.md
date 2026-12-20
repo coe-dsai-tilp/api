@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # commons-api (Go scaffold)
 
 The start of the Core API for the `coe-dsai-tilp/commons` MOOC platform design.
@@ -156,3 +157,6 @@ These come from points the docs mark `_(assumed)_` or leave open:
   its naming as an open gap.
 - The default display name is simplified: no matching initials yet.
 - Where this Go code lives (this repo, a folder in the docs repo, or its own repo).
+=======
+# api
+>>>>>>> origin/master
