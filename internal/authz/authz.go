@@ -1,0 +1,67 @@
+// Package authz is Core's one interface for permission checks
+// (commons docs/api.md section 2, The permission check; services-split.md
+// section 1). Code checks a permission on a resource, never a role name. The
+// check itself is the stored function access_check().
+package authz
+
+import (
+	"context"
+
+	"github.com/coe-dsai-tilp/api/internal/db"
+)
+
+// Scope is one level of the scope hierarchy. ID is "" for the platform.
+type Scope struct {
+	Type string
+	ID   string
+}
+
+// Platform is the top of every chain.
+var Platform = Scope{Type: "platform"}
+
+// RunChain is [run, its course, its org, platform].
+func RunChain(runID, courseID, orgID string) []Scope {
+	return []Scope{{"run", runID}, {"course", courseID}, {"org", orgID}, Platform}
+}
+
+// CourseChain is [course, its org, platform].
+func CourseChain(courseID, orgID string) []Scope {
+	return []Scope{{"course", courseID}, {"org", orgID}, Platform}
+}
+
+// OrgChain is [org, platform].
+func OrgChain(orgID string) []Scope {
+	return []Scope{{"org", orgID}, Platform}
+}
+
+// Allowed reports whether the User holds the permission at any scope of the
+// chain, through a grant valid now. An empty userID (anonymous) holds none.
+func Allowed(ctx context.Context, q db.Q, userID, permission string, chain []Scope) (bool, error) {
+	if userID == "" {
+		return false, nil
+	}
+	types := make([]string, len(chain))
+	ids := make([]*string, len(chain))
+	for i, s := range chain {
+		types[i] = s.Type
+		if s.ID != "" {
+			id := s.ID
+			ids[i] = &id
+		}
+	}
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT access_check($1, $2, $3::text[], $4::text[]::uuid[])`,
+		userID, permission, types, ids).Scan(&ok)
+	return ok, err
+}
+
+// AnyOf reports whether the User holds at least one of the permissions.
+func AnyOf(ctx context.Context, q db.Q, userID string, permissions []string, chain []Scope) (bool, error) {
+	for _, p := range permissions {
+		ok, err := Allowed(ctx, q, userID, p, chain)
+		if ok || err != nil {
+			return ok, err
+		}
+	}
+	return false, nil
+}

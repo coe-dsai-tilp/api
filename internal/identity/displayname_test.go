@@ -8,13 +8,13 @@ import (
 
 func TestFirstName(t *testing.T) {
 	cases := map[[2]string]string{
-		{"Manoj", "Manoj Kumar"}:   "Manoj",
-		{"", "R. Asha Rao"}:        "Asha",
-		{"", "K Suresh"}:           "Suresh",
-		{"", "आशा राव"}:            "",
-		{"आशा", "Asha Rao"}:        "Asha",
-		{"", ""}:                   "",
-		{"aSHA", ""}:               "Asha",
+		{"Manoj", "Manoj Kumar"}: "Manoj",
+		{"", "R. Asha Rao"}:      "Asha",
+		{"", "K Suresh"}:         "Suresh",
+		{"", "आशा राव"}:          "",
+		{"आशा", "Asha Rao"}:      "Asha",
+		{"", ""}:                 "",
+		{"aSHA", ""}:             "Asha",
 	}
 	for in, want := range cases {
 		if got := firstName(in[0], in[1]); got != want {

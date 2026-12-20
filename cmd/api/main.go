@@ -1,0 +1,88 @@
+// Command api runs the Core API of the commons platform.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/coe-dsai-tilp/api/internal/auth"
+	"github.com/coe-dsai-tilp/api/internal/config"
+	"github.com/coe-dsai-tilp/api/internal/db"
+	"github.com/coe-dsai-tilp/api/internal/server"
+	"github.com/coe-dsai-tilp/api/internal/web"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(log)
+	if err := run(log); err != nil {
+		log.Error("stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	cfg, warnings, err := config.Load()
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		log.Warn(w)
+	}
+	web.ProblemBase = cfg.ProblemBase
+	web.Logger = log
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	verifier := auth.Multi{Dev: cfg.DevAuth}
+	if cfg.OIDCIssuer != "" {
+		verifier.OIDC = &auth.OIDC{Issuer: cfg.OIDCIssuer, Audience: cfg.OIDCAudience, JWKSURL: cfg.OIDCJWKSURL}
+	}
+
+	srv := &http.Server{
+		Addr: cfg.Addr,
+		Handler: server.New(server.Deps{
+			Pool:           pool,
+			Verifier:       verifier,
+			Pager:          web.NewPager(cfg.CursorSecret),
+			Log:            log,
+			ClientIPHeader: cfg.ClientIPHeader,
+			PublicBaseURL:  cfg.PublicBaseURL,
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	errc := make(chan error, 1)
+	go func() {
+		log.Info("listening", "addr", cfg.Addr, "dev_auth", cfg.DevAuth)
+		errc <- srv.ListenAndServe()
+	}()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	case <-ctx.Done():
+		log.Info("shutting down")
+		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return srv.Shutdown(sctx)
+	}
+	return nil
+}

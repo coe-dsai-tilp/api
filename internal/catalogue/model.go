@@ -1,0 +1,319 @@
+// Package catalogue serves Orgs, Courses and Runs for reading
+// (commons docs/api.md sections 5.3 and 5.4).
+package catalogue
+
+import (
+	"context"
+	"encoding/json"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/coe-dsai-tilp/api/internal/authz"
+	"github.com/coe-dsai-tilp/api/internal/db"
+	"github.com/coe-dsai-tilp/api/internal/ist"
+	"github.com/coe-dsai-tilp/api/internal/web"
+)
+
+// Run statuses. Current Runs are scheduled, enrolling and running; the
+// archive adds closed and archived. draft, submitted and suspended are seen
+// only by staff (api.md section 5.3, Catalogue rules; flow 5).
+var (
+	CurrentStatuses = []string{"scheduled", "enrolling", "running"}
+	PublicStatuses  = []string{"scheduled", "enrolling", "running", "closed", "archived"}
+	// StaffPermissions see a Run in any status (api.md section 2, State conditions).
+	StaffPermissions = []string{"run.write", "run.approve", "run.takedown"}
+)
+
+func isPublicStatus(s string) bool {
+	for _, p := range PublicStatuses {
+		if p == s {
+			return true
+		}
+	}
+	return false
+}
+
+// Address patterns (api.md section 1, Ids and addressing).
+var (
+	uuidPattern     = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	runShortPattern = regexp.MustCompile(`^([0-9a-f]{3})-([0-9a-f]{3})$`)
+	codePattern     = regexp.MustCompile(`^[0-9a-f]{3}$`)
+)
+
+// IsUUID reports a lowercase 8-4-4-4-12 UUID.
+func IsUUID(s string) bool { return uuidPattern.MatchString(s) }
+
+// Run is one run row with its Course and Org.
+type Run struct {
+	ID               string
+	Code             string
+	CourseID         string
+	CourseCode       string
+	CourseSlug       string
+	CourseTitle      string
+	OrgID            string
+	OrgName          string
+	Name             string
+	Status           string
+	StartsAt         *time.Time
+	EndsAt           *time.Time
+	EnrolOpensAt     *time.Time
+	EnrolClosesAt    *time.Time
+	Capacity         *int
+	AccessMode       string
+	AccessAudience   *string
+	CurrentRev       *int
+	CertificateRules json.RawMessage
+	Meta             map[string]any
+	ApprovedBy       *string
+	ApprovedAt       *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// Short is the Run's short form, ccc-rrr.
+func (r *Run) Short() string { return r.CourseCode + "-" + r.Code }
+
+// Chain is the Run's scope chain for permission checks.
+func (r *Run) Chain() []authz.Scope { return authz.RunChain(r.ID, r.CourseID, r.OrgID) }
+
+const runSelect = `
+	SELECT ru.id, ru.code, c.id, c.code, c.slug, c.title, o.id, o.name, ru.name, ru.status,
+	       ru.starts_at, ru.ends_at, ru.enrol_opens_at, ru.enrol_closes_at, ru.capacity,
+	       ru.access_mode, ru.access_audience, ru.current_rev, ru.certificate_rules, ru.meta,
+	       ru.approved_by::text, ru.approved_at, ru.created_at, ru.updated_at
+	  FROM run ru
+	  JOIN course c ON c.id = ru.course_id
+	  JOIN org o ON o.id = ru.org_id`
+
+func scanRun(row pgx.Row) (*Run, error) {
+	var r Run
+	var meta []byte
+	err := row.Scan(&r.ID, &r.Code, &r.CourseID, &r.CourseCode, &r.CourseSlug, &r.CourseTitle,
+		&r.OrgID, &r.OrgName, &r.Name, &r.Status, &r.StartsAt, &r.EndsAt, &r.EnrolOpensAt,
+		&r.EnrolClosesAt, &r.Capacity, &r.AccessMode, &r.AccessAudience, &r.CurrentRev,
+		&r.CertificateRules, &meta, &r.ApprovedBy, &r.ApprovedAt, &r.CreatedAt, &r.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if json.Unmarshal(meta, &r.Meta) != nil || r.Meta == nil {
+		r.Meta = map[string]any{}
+	}
+	return &r, nil
+}
+
+func scanRuns(rows pgx.Rows) ([]*Run, error) {
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// FindRun resolves a {run} path value: a UUID or ccc-rrr. It does not check
+// visibility. pgx.ErrNoRows if there is none.
+func FindRun(ctx context.Context, q db.Q, ref string, forUpdate bool) (*Run, error) {
+	lock := ""
+	if forUpdate {
+		lock = " FOR UPDATE OF ru"
+	}
+	if IsUUID(ref) {
+		return scanRun(q.QueryRow(ctx, runSelect+` WHERE ru.id = $1`+lock, ref))
+	}
+	if m := runShortPattern.FindStringSubmatch(ref); m != nil {
+		return scanRun(q.QueryRow(ctx, runSelect+` WHERE c.code = $1 AND ru.code = $2`+lock, m[1], m[2]))
+	}
+	return nil, pgx.ErrNoRows
+}
+
+// CanSee applies the visibility rule: Runs in a public status are seen by
+// anyone; draft, submitted and suspended only by holders of run.write,
+// run.approve or run.takedown on them.
+func CanSee(ctx context.Context, q db.Q, userID string, r *Run) (bool, error) {
+	if isPublicStatus(r.Status) {
+		return true, nil
+	}
+	return authz.AnyOf(ctx, q, userID, StaffPermissions, r.Chain())
+}
+
+// VisibleRun finds a Run and returns 404 not-found if the caller may not
+// see it. A hidden Run and a missing one look the same.
+func VisibleRun(ctx context.Context, q db.Q, userID, ref string, forUpdate bool) (*Run, error) {
+	r, err := FindRun(ctx, q, ref, forUpdate)
+	if db.NotFound(err) {
+		return nil, web.Problem(web.NotFound, "No such run.")
+	}
+	if err != nil {
+		return nil, err
+	}
+	ok, err := CanSee(ctx, q, userID, r)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, web.Problem(web.NotFound, "No such run.")
+	}
+	return r, nil
+}
+
+// References (api.md section 1, References).
+type OrgRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type CourseRef struct {
+	ID    string `json:"id"`
+	Short string `json:"short"`
+	Code  string `json:"code"`
+	Title string `json:"title"`
+}
+
+type RunRef struct {
+	ID    string `json:"id"`
+	Short string `json:"short"`
+	Name  string `json:"name"`
+}
+
+type UserRef struct {
+	ID string `json:"id"`
+}
+
+// Ref is the Run's reference object.
+func (r *Run) Ref() RunRef { return RunRef{ID: r.ID, Short: r.Short(), Name: r.Name} }
+
+// RunJSON is the Run object of api.md section 3. Members after Meta are
+// present only for staff, so they use omitempty with pointer types.
+type RunJSON struct {
+	ID               string           `json:"id"`
+	Code             string           `json:"code"`
+	Short            string           `json:"short"`
+	Course           CourseRef        `json:"course"`
+	Org              OrgRef           `json:"org"`
+	Name             string           `json:"name"`
+	Status           string           `json:"status"`
+	StartsAt         ist.Time         `json:"starts_at"`
+	EndsAt           ist.Time         `json:"ends_at"`
+	EnrolOpensAt     ist.Time         `json:"enrol_opens_at"`
+	EnrolClosesAt    ist.Time         `json:"enrol_closes_at"`
+	Capacity         *int             `json:"capacity"`
+	AccessMode       string           `json:"access_mode"`
+	AccessAudience   *string          `json:"access_audience"`
+	CurrentRev       *int             `json:"current_rev"`
+	PublicBase       *string          `json:"public_base"`
+	Meta             map[string]any   `json:"meta"`
+	CertificateRules *json.RawMessage `json:"certificate_rules,omitempty"`
+	ApprovedBy       **UserRef        `json:"approved_by,omitempty"`
+	ApprovedAt       *ist.Time        `json:"approved_at,omitempty"`
+	RepoSSHURL       *string          `json:"repo_ssh_url,omitempty"`
+	CreatedAt        *ist.Time        `json:"created_at,omitempty"`
+	UpdatedAt        *ist.Time        `json:"updated_at,omitempty"`
+}
+
+// View holds what rendering a Run needs to know about the caller.
+type View struct {
+	// Staff: the caller holds run.write or run.approve on the Run. Staff see
+	// certificate_rules, the whole meta, approved_by and approved_at.
+	Staff bool
+	// Writer: the caller holds run.write. Writers see repo_ssh_url.
+	Writer bool
+	// Summary renders a Run summary (in a Course's current_runs): no
+	// certificate_rules, meta (but meta.language), approved_by, approved_at.
+	Summary bool
+}
+
+// Renderer turns rows into API objects.
+type Renderer struct {
+	PublicBaseURL  string // the CDN host; "" when no public copy is served
+	RepoSSHURLBase string // the repo_ssh_url_base setting; "" if unset
+}
+
+func publicMeta(meta map[string]any) map[string]any {
+	out := map[string]any{}
+	if l, ok := meta["language"]; ok {
+		out["language"] = l
+	}
+	return out
+}
+
+// RenderRun renders a Run for a caller.
+func (rd Renderer) RenderRun(r *Run, v View) RunJSON {
+	out := RunJSON{
+		ID: r.ID, Code: r.Code, Short: r.Short(),
+		Course:         CourseRef{ID: r.CourseID, Short: r.CourseSlug, Code: r.CourseCode, Title: r.CourseTitle},
+		Org:            OrgRef{ID: r.OrgID, Name: r.OrgName},
+		Name:           r.Name,
+		Status:         r.Status,
+		StartsAt:       ist.OfPtr(r.StartsAt),
+		EndsAt:         ist.OfPtr(r.EndsAt),
+		EnrolOpensAt:   ist.OfPtr(r.EnrolOpensAt),
+		EnrolClosesAt:  ist.OfPtr(r.EnrolClosesAt),
+		Capacity:       r.Capacity,
+		AccessMode:     r.AccessMode,
+		AccessAudience: r.AccessAudience,
+		CurrentRev:     r.CurrentRev,
+		Meta:           publicMeta(r.Meta),
+	}
+	// A public copy exists for open or preview Runs with audience all
+	// (architecture.md, Public content path), once there is a revision and
+	// the Run is publicly visible.
+	if rd.PublicBaseURL != "" && r.CurrentRev != nil && isPublicStatus(r.Status) &&
+		(r.AccessMode == "open" || r.AccessMode == "preview") &&
+		r.AccessAudience != nil && *r.AccessAudience == "all" {
+		s := rd.PublicBaseURL + "/public/runs/" + r.ID + "/" + strconv.Itoa(*r.CurrentRev) + "/"
+		out.PublicBase = &s
+	}
+	if v.Summary {
+		return out
+	}
+	created, updated := ist.Of(r.CreatedAt), ist.Of(r.UpdatedAt)
+	out.CreatedAt, out.UpdatedAt = &created, &updated
+	if v.Staff {
+		out.Meta = r.Meta
+		rules := r.CertificateRules
+		if rules == nil {
+			rules = json.RawMessage("null")
+		}
+		out.CertificateRules = &rules
+		var by *UserRef
+		if r.ApprovedBy != nil {
+			by = &UserRef{ID: *r.ApprovedBy}
+		}
+		out.ApprovedBy = &by
+		at := ist.OfPtr(r.ApprovedAt)
+		out.ApprovedAt = &at
+	}
+	if v.Writer && rd.RepoSSHURLBase != "" {
+		// Not stored: the setting, then /<org_id>-<ccc>/<rrr>.git (api.md section 3).
+		s := strings.TrimRight(rd.RepoSSHURLBase, "/") + "/" + r.OrgID + "-" + r.CourseCode + "/" + r.Code + ".git"
+		out.RepoSSHURL = &s
+	}
+	return out
+}
+
+// ViewFor works out what the caller may see of a Run.
+func ViewFor(ctx context.Context, q db.Q, userID string, r *Run) (View, error) {
+	if userID == "" {
+		return View{}, nil
+	}
+	writer, err := authz.Allowed(ctx, q, userID, "run.write", r.Chain())
+	if err != nil {
+		return View{}, err
+	}
+	staff := writer
+	if !staff {
+		if staff, err = authz.Allowed(ctx, q, userID, "run.approve", r.Chain()); err != nil {
+			return View{}, err
+		}
+	}
+	return View{Staff: staff, Writer: writer}, nil
+}
