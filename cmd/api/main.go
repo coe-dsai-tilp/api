@@ -13,8 +13,10 @@ import (
 
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/config"
+	"github.com/coe-dsai-tilp/api/internal/content"
 	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/server"
+	"github.com/coe-dsai-tilp/api/internal/service"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
@@ -47,6 +49,11 @@ func run(log *slog.Logger) error {
 	}
 	defer pool.Close()
 
+	services, err := service.Parse(cfg.ServiceTokens)
+	if err != nil {
+		return err
+	}
+
 	verifier := auth.Multi{Dev: cfg.DevAuth}
 	if cfg.OIDCIssuer != "" {
 		verifier.OIDC = &auth.OIDC{Issuer: cfg.OIDCIssuer, Audience: cfg.OIDCAudience, JWKSURL: cfg.OIDCJWKSURL}
@@ -61,6 +68,8 @@ func run(log *slog.Logger) error {
 			Log:            log,
 			ClientIPHeader: cfg.ClientIPHeader,
 			PublicBaseURL:  cfg.PublicBaseURL,
+			ContentSigner:  content.Signer{Secret: cfg.ContentSecret, BaseURL: cfg.ContentBaseURL},
+			Services:       services,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

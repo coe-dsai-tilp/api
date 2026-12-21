@@ -46,6 +46,9 @@ var (
 	IdempotencyKeyReuse    = Kind{"idempotency-key-reuse", 422, "The Idempotency-Key was used with a different request"}
 	IdempotencyInProgress  = Kind{"idempotency-in-progress", 409, "A request with this Idempotency-Key is still running"}
 	ReauthenticationNeeded = Kind{"reauthentication-required", 401, "A recent sign-in is required"}
+	EnrolmentRequired      = Kind{"enrolment-required", 403, "Enrolment is required"}
+	SignInRequired         = Kind{"sign-in-required", 401, "Sign in to read this"}
+	NotYetAvailable        = Kind{"not-yet-available", 403, "Not yet available"}
 	Internal               = Kind{"internal", 500, "Internal error"}
 )
 

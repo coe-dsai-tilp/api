@@ -23,12 +23,17 @@ point into those files.
 | Identity | `GET /users/me`, `PATCH /users/me`, `POST /users/me/onboarding`, `GET /users/me/display-name-suggestions` | section 5.1 |
 | Catalogue | `GET /orgs`, `/orgs/{id}`, `/orgs/{id}/courses`, `/courses`, `/courses/{course}`, `/courses/{course}/runs`, `/courses/{course}/runs/{rrr}`, `/runs/{run}` | sections 5.3, 5.4 |
 | Enrolment | `POST /runs/{run}/enrolments`, `GET /users/me/enrolments`, `GET /enrolments/{id}`, `POST /enrolments/{id}/withdraw` | flow 4, section 5.7 |
+| Run lifecycle | `POST /courses/{course}/runs`, `GET /runs`, `PATCH /runs/{run}`, `POST /runs/{run}/submit`, `/approve`, `/reject`, `/archive`, `/suspend`, `/restore` | section 5.4, flow 5 |
+| Reading content | `GET /runs/{run}/items`, `GET /runs/{run}/items/{item_id}`, `GET /runs/{run}/items/{item_id}/files?path=` | section 5.6, flow 3 |
+| Platform | `GET /settings`, `GET` and `PUT /settings/{key}`, `POST /audit-events/search`, `GET /audit-events` | section 5.9 |
+| Internal API | `GET /users/me/permissions`, `GET /internal/runs/{run}/scope`, `POST /internal/notices`, `GET /internal/gated-auth` | api-internal.md section 4 |
+| Shared helpers | `Idempotency-Key` on every acting `POST` (`internal/idempotency`), Job rows (`internal/jobs`), the flow 3 read check (`internal/access`), recent sign-in (`internal/reauth`), service credentials (`internal/service`) | section 1, section 2 |
 
-Not built yet: the rest of section 5 (roles and grants, Run staff actions,
-uploads and revisions, content reads, consents and notices lists, settings,
-audit search), `Idempotency-Key` storage, the `user.login` event, the internal
-API, and guardian messages for minors (the email path is not designed yet,
-audit finding C-09).
+Not built yet: the rest of section 5 (consents, notices, erasure and the
+user admin calls, roles and grants, Org and Course writes, uploads, revisions,
+jobs, the question bank, progress and certificates), the `user.login` event,
+the workers that run the Jobs, and guardian messages for minors (the email path
+is not designed yet, audit finding C-09).
 
 ## Run it locally
 
@@ -109,6 +114,9 @@ The token must be RS256 and carry `sub`, `email`, `email_verified`, `name` and
 | `CLIENT_IP_HEADER` | none | Header with the real client IP behind the edge, such as `CF-Connecting-IP` |
 | `PUBLIC_BASE_URL` | none | CDN host, for `public_base` on public Runs |
 | `PROBLEM_BASE` | `https://commons.example/problems/` | Prefix of problem `type`s. A placeholder until release |
+| `CONTENT_BASE_URL` | `http://localhost:8081` | The content host for gated items. Start URLs point to `<this>/g/start?t=<token>` |
+| `CONTENT_TOKEN_SECRET` | random per start | Signs start tokens (32+ characters). The content host's proxy checks them with the same secret |
+| `SERVICE_TOKENS` | none | Internal API credentials, one per service: `forum=<token>,content=<token>` (32+ characters each). Unset, every internal call is refused |
 
 ## Tests
 
@@ -141,6 +149,15 @@ internal/identity  the User, first sign-in, display names
 internal/users   /users/me
 internal/catalogue Orgs, Courses, Runs
 internal/enrolments enrolment and withdrawal
+internal/runs    the Run lifecycle and its status rules
+internal/access  who may read an item (flow 3 decision table)
+internal/content the outline, item and file reads, start tokens
+internal/platform settings and audit search
+internal/internalapi calls from the forum and the content host
+internal/jobs    Job rows
+internal/idempotency Idempotency-Key
+internal/reauth  recent sign-in
+internal/service service credentials
 internal/audit   AuditEvents
 internal/server  routes
 ```
@@ -148,7 +165,8 @@ internal/server  routes
 To add an endpoint, write the handler as a `web.HandlerFunc` (return a
 `*web.Error` for a problem) and register it in `internal/server/server.go` with
 its policy: `auth.PublicRead`, `auth.SignedIn`, `auth.Onboarded` or
-`auth.PrivacyCall`.
+`auth.PrivacyCall`. Register a `POST` that creates, starts a Job or acts with
+`act` instead of `route`, so it honours `Idempotency-Key`.
 
 ## Pending in commons
 
@@ -159,8 +177,28 @@ commons `HANDOVER.md` lists as "Pending in src/":
 - `app_user.guardian_email` (data model, User)
 - `access_check()` (services-split.md section 1)
 
-They belong in `commons/src/migrations`. Once commons has them, delete the file
-here.
+`db/migrations/20261221000000_api_pending_notice.sql` adds what
+`POST /internal/notices` needs:
+
+- `forum` as a Notice kind (api.md section 3, Notice)
+- `notice.ref` and `notice.idempotency_key` _(assumed)_, because the forum
+  retries with an `Idempotency-Key` and a service has no User row for the
+  `idempotency_key` table
+
+They belong in `commons/src/migrations`. Once commons has them, delete the
+files here.
+
+Also needed from commons, not done here:
+
+- A `notice.fanout` Job kind. Until it exists, the Notices for many recipients
+  (Run suspend and restore, a change of `consent_notices`) are written in the
+  call's own transaction.
+- A way for a rejection Notice to link to its forum note (`notice.link`), and
+  a Job kind that asks the forum for the note (`POST /internal/notes`). Until
+  then a rejection writes the Notice with the reason only.
+- The JSON schema of `certificate_rules`. Until then any object is accepted.
+- The shape of `manifest.items` in a revision. The API reads
+  `{item_id, title, kind, path, flags}` _(assumed)_.
 
 ## Assumptions
 
@@ -177,3 +215,25 @@ Points the docs mark _(assumed)_ or leave open, taken as follows:
   format is confirmed.
 - Catalogue reads are `Cache-Control: public, max-age=60` when anonymous.
 - `GET /orgs/{id}` shows `external_ref` only to holders of `org.update`.
+- A new Run takes the lowest free code in its Course, from `001`.
+- `fork_of` naming a Run that does not exist, or whose repository the caller
+  may not read, is `403 forbidden` either way.
+- `PATCH /runs/{run}` refuses `null` for `starts_at`, `enrol_opens_at` and
+  `enrol_closes_at` once the Run is approved, because its status follows them.
+- Rejection Notices go to holders of `author` on the Run at Run, Course or Org
+  scope.
+- An item with no schedule entry starts with the Run; a Run with no
+  `starts_at` puts no gate on it.
+- `hidden` in an outline item's `flags` is shown only to staff.
+- A public file read by `.../files` returns the CDN URL with `expires_at` a
+  day ahead, because SignedUrl requires one. The CDN URL itself does not
+  expire.
+- Settings are a fixed set of keys, each with its own check. An unknown key is
+  `404`. A known key not stored yet is created by `PUT` without `If-Match`.
+- Audit search: Course-scope `audit.read` covers the Runs of the Course.
+- `GET /users/me/permissions` answers `{items, suspended}`.
+- `GET /internal/gated-auth` takes `run`, `rev` and `path` as query
+  parameters and the User in `X-Commons-User` (from the cookie the proxy has
+  checked), and answers with the key in `X-Commons-S3-Key`. Only the current
+  revision is served.
+- The forum Notice text is fixed by Core; the forum's `ref` is stored with it.

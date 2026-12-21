@@ -46,8 +46,13 @@ func cacheFor(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) renderer(ctx context.Context) (Renderer, error) {
-	rd := Renderer{PublicBaseURL: h.PublicBaseURL}
-	raw, err := settings.Raw(ctx, h.Pool, "repo_ssh_url_base")
+	return LoadRenderer(ctx, h.Pool, h.PublicBaseURL)
+}
+
+// LoadRenderer makes a Renderer with the repo_ssh_url_base setting.
+func LoadRenderer(ctx context.Context, q db.Q, publicBaseURL string) (Renderer, error) {
+	rd := Renderer{PublicBaseURL: publicBaseURL}
+	raw, err := settings.Raw(ctx, q, "repo_ssh_url_base")
 	if err != nil {
 		return rd, err
 	}

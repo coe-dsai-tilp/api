@@ -29,6 +29,16 @@ type Config struct {
 	ClientIPHeader string // CLIENT_IP_HEADER, for example CF-Connecting-IP
 	ProblemBase    string // PROBLEM_BASE
 	PublicBaseURL  string // PUBLIC_BASE_URL, the CDN host for public content
+
+	// ContentBaseURL is the content host for gated items (api.md flow 3),
+	// and ContentSecret signs its start tokens. The content host's proxy
+	// checks them with the same secret.
+	ContentBaseURL string // CONTENT_BASE_URL
+	ContentSecret  []byte // CONTENT_TOKEN_SECRET; random per start if unset
+
+	// ServiceTokens holds one credential per calling service
+	// (api-internal.md section 2): name=token pairs, comma separated.
+	ServiceTokens string // SERVICE_TOKENS
 }
 
 // Load reads and checks the configuration. Warnings are for the log.
@@ -45,6 +55,8 @@ func Load() (Config, []string, error) {
 		ClientIPHeader: os.Getenv("CLIENT_IP_HEADER"),
 		ProblemBase:    env("PROBLEM_BASE", "https://commons.example/problems/"),
 		PublicBaseURL:  strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"),
+		ContentBaseURL: strings.TrimRight(os.Getenv("CONTENT_BASE_URL"), "/"),
+		ServiceTokens:  os.Getenv("SERVICE_TOKENS"),
 	}
 	if c.DatabaseURL == "" {
 		return c, nil, errors.New("DATABASE_URL is not set")
@@ -73,6 +85,23 @@ func Load() (Config, []string, error) {
 		c.CursorSecret = make([]byte, 32)
 		_, _ = rand.Read(c.CursorSecret)
 		warn = append(warn, "CURSOR_SECRET is not set: cursors stop working at restart, and differ between instances.")
+	}
+	if s := os.Getenv("CONTENT_TOKEN_SECRET"); s != "" {
+		if len(s) < 32 {
+			return c, nil, fmt.Errorf("CONTENT_TOKEN_SECRET must be at least 32 characters")
+		}
+		c.ContentSecret = []byte(s)
+	} else {
+		c.ContentSecret = make([]byte, 32)
+		_, _ = rand.Read(c.ContentSecret)
+		warn = append(warn, "CONTENT_TOKEN_SECRET is not set: the content host cannot check start URLs.")
+	}
+	if c.ContentBaseURL == "" {
+		c.ContentBaseURL = "http://localhost:8081"
+		warn = append(warn, "CONTENT_BASE_URL is not set: gated items point to http://localhost:8081.")
+	}
+	if c.ServiceTokens == "" {
+		warn = append(warn, "SERVICE_TOKENS is not set: the internal calls refuse every service.")
 	}
 	if !strings.HasSuffix(c.ProblemBase, "/") {
 		c.ProblemBase += "/"
