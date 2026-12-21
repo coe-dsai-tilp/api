@@ -14,7 +14,10 @@
 //	migrate seed     load demo data from db/seed/demo.sql (development only)
 //
 // MIGRATIONS_DIRS is a comma-separated list of directories, read together
-// and applied in version order. Default: ../commons/src/migrations,db/migrations
+// and applied in version order. Default: ../commons/src/migrations,
+// db/migrations, and database/pgdb/src/migrations when that directory exists
+// (the search layer that shares this database; it needs the pgvector
+// extension, so the database must provide it).
 package main
 
 import (
@@ -73,7 +76,10 @@ func main() {
 
 	dirs := os.Getenv("MIGRATIONS_DIRS")
 	if dirs == "" {
-		dirs = filepath.Join("..", "commons", "src", "migrations") + ",db/migrations"
+		dirs = filepath.Join("..", "commons", "src", "migrations") + "," + filepath.Join("db", "migrations")
+		if pgdb := filepath.Join("database", "pgdb", "src", "migrations"); isDir(pgdb) {
+			dirs += "," + pgdb
+		}
 	}
 	migs, err := load(strings.Split(dirs, ","))
 	fail(err)
@@ -133,6 +139,11 @@ func main() {
 	default:
 		fail(fmt.Errorf("unknown command %q", os.Args[1]))
 	}
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 func fail(err error) {

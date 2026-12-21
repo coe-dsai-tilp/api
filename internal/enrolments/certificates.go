@@ -93,7 +93,7 @@ func (h *Handlers) ListCertificates(w http.ResponseWriter, r *http.Request) erro
 		args = append(args, at, pg.After[1])
 		cond = " AND (cert.issued_at,cert.id::text)<($3,$4)"
 	}
-	rows, err := h.Pool.Query(ctx, `SELECT cert.id,cert.serial,cert.enrolment_id,ru.id,c.code||'-'||ru.code,ru.name,c.id,c.slug,c.title,cert.issued_at,cert.s3_key
+	rows, err := h.Pool.Query(ctx, `SELECT cert.id,cert.serial,cert.enrolment_id,ru.id,c.code||'-'||ru.code,ru.name,c.id,c.slug,c.title,cert.issued_at,cert.storage_key
 		FROM certificate cert JOIN enrolment e ON e.id=cert.enrolment_id JOIN run ru ON ru.id=e.run_id JOIN course c ON c.id=ru.course_id
 		WHERE e.user_id=$1`+cond+` ORDER BY cert.issued_at DESC,cert.id::text DESC LIMIT $2`, args...)
 	if err != nil {
@@ -118,7 +118,7 @@ func (h *Handlers) ListCertificates(w http.ResponseWriter, r *http.Request) erro
 
 func (h *Handlers) certificate(ctx context.Context, where string, value any) (*certificateJSON, error) {
 	var c certificateJSON
-	err := h.Pool.QueryRow(ctx, `SELECT cert.id,cert.serial,cert.enrolment_id,ru.id,c.code||'-'||ru.code,ru.name,c.id,c.slug,c.title,cert.issued_at,cert.s3_key
+	err := h.Pool.QueryRow(ctx, `SELECT cert.id,cert.serial,cert.enrolment_id,ru.id,c.code||'-'||ru.code,ru.name,c.id,c.slug,c.title,cert.issued_at,cert.storage_key
 		FROM certificate cert JOIN enrolment e ON e.id=cert.enrolment_id JOIN run ru ON ru.id=e.run_id JOIN course c ON c.id=ru.course_id `+where, value).
 		Scan(&c.ID, &c.Serial, &c.Enrolment, &c.Run.ID, &c.Run.Short, &c.Run.Name, &c.Course.ID, &c.Course.Short, &c.Course.Title, &c.issuedAt, &c.s3Key)
 	if err == nil {
