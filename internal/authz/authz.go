@@ -65,3 +65,33 @@ func AnyOf(ctx context.Context, q db.Q, userID string, permissions []string, cha
 	}
 	return false, nil
 }
+
+// QuestionBankWrite implements the course question-bank rule: qb.write may be
+// granted on the Course/Org/platform chain or on any Run in that Course.
+func QuestionBankWrite(ctx context.Context, q db.Q, userID, courseID, orgID string) (bool, error) {
+	ok, err := Allowed(ctx, q, userID, "qb.write", CourseChain(courseID, orgID))
+	if err != nil || ok {
+		return ok, err
+	}
+	return QuestionBankReadAccess(ctx, q, userID, courseID, orgID, "qb.write")
+}
+
+// QuestionBankRead permits qb.write through a Run author grant, and run.write
+// through the Course, Org, or platform chain.
+func QuestionBankRead(ctx context.Context, q db.Q, userID, courseID, orgID string) (bool, error) {
+	ok, err := QuestionBankWrite(ctx, q, userID, courseID, orgID)
+	if err != nil || ok {
+		return ok, err
+	}
+	return Allowed(ctx, q, userID, "run.write", CourseChain(courseID, orgID))
+}
+
+func QuestionBankReadAccess(ctx context.Context, q db.Q, userID, courseID, orgID, permission string) (bool, error) {
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM run ru
+		WHERE ru.course_id=$2 AND access_check($1,$3,
+			ARRAY['run','course','org','platform'],ARRAY[ru.id,ru.course_id,ru.org_id,NULL]::uuid[])
+	)`, userID, courseID, permission).Scan(&ok)
+	return ok, err
+}

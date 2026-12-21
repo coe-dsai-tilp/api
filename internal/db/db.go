@@ -65,6 +65,15 @@ func MapError(err error) error {
 	if errors.As(err, &pe) && pe.Code == "23514" && strings.Contains(pe.Message, "identity-locked") {
 		return web.Problem(web.IdentityLocked, "Identity fields are locked. Only an audited identity correction can change them now.")
 	}
+	if errors.As(err, &pe) && pe.Code == "23514" && strings.Contains(pe.Message, "item ids in use") {
+		ids := []string{}
+		for _, id := range strings.Split(pe.Detail, ",") {
+			if id != "" {
+				ids = append(ids, id)
+			}
+		}
+		return web.Problem(web.ItemIDsInUse, "This revision removes item ids already referenced by progress or attempts.").With("item_ids", ids)
+	}
 	return err
 }
 

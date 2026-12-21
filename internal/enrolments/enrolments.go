@@ -17,14 +17,16 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/ist"
 	"github.com/coe-dsai-tilp/api/internal/settings"
+	"github.com/coe-dsai-tilp/api/internal/uploads"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
 // Handlers serves enrolments.
 type Handlers struct {
-	Pool  *pgxpool.Pool
-	Pager *web.Pager
-	Log   *slog.Logger
+	Pool        *pgxpool.Pool
+	Pager       *web.Pager
+	Log         *slog.Logger
+	UploadStore uploads.Store
 }
 
 // Active statuses hold a seat and a learner grant.

@@ -19,16 +19,22 @@ point into those files.
 |------|-----------|------|
 | Shared rules | Problem details (RFC 9457), request ids, client IP from a header, IST-only times, signed cursors, `ETag` and `If-Match`, an AuditEvent on every write | api.md section 1 |
 | Sign-in | Bearer tokens (RS256, checked against the issuer's JWKS). The User is made at first sign-in with the platform `run_auditor` grant. Suspended, erased and not-on-boarded rules | section 2, flow 1 |
-| Permissions | `access_check()` in the database, over the scope chain Run, Course, Org, platform | section 2 |
+| Permissions | `access_check()` in the database over Run, Course, Org and platform scopes; `GET /users/me/permissions?names=` | section 2, api-internal.md section 4 |
 | Identity | `GET /users/me`, `PATCH /users/me`, `POST /users/me/onboarding`, `GET /users/me/display-name-suggestions` | section 5.1 |
 | Catalogue | `GET /orgs`, `/orgs/{id}`, `/orgs/{id}/courses`, `/courses`, `/courses/{course}`, `/courses/{course}/runs`, `/courses/{course}/runs/{rrr}`, `/runs/{run}` | sections 5.3, 5.4 |
-| Enrolment | `POST /runs/{run}/enrolments`, `GET /users/me/enrolments`, `GET /enrolments/{id}`, `POST /enrolments/{id}/withdraw` | flow 4, section 5.7 |
+| Run lifecycle | `POST /courses/{course}/runs`, `GET /runs`, `PATCH /runs/{run}`, `POST /runs/{run}/{submit,approve,reject,archive,suspend,restore}` | section 5.4 |
+| Content | `GET /runs/{run}/items`, `/items/{item_id}`, `/items/{item_id}/files` | flow 3, section 5.6 |
+| Enrolment | `POST /runs/{run}/enrolments`, `GET /users/me/enrolments`, `GET /enrolments/{id}`, `POST /enrolments/{id}/withdraw`, progress and completion calls, completed courses, withdrawals and certificates | flow 4, section 5.7 |
+| Uploads and revisions | Upload lifecycle, run revisions, and schedule | flow 2, section 5.5 |
+| Question bank and jobs | Question bank build and read calls, `GET /jobs/{id}` | section 5.5 |
+| Platform | `GET /settings`, `GET` and `PUT /settings/{key}`, `POST /audit-events/search`, `GET /audit-events` | section 5.9 |
+| Internal services | `GET /internal/runs/{run}/scope`, `POST /internal/notices`, `GET /internal/gated-auth` | api-internal.md section 4 |
 
-Not built yet: the rest of section 5 (roles and grants, Run staff actions,
-uploads and revisions, content reads, consents and notices lists, settings,
-audit search), `Idempotency-Key` storage, the `user.login` event, the internal
-API, and guardian messages for minors (the email path is not designed yet,
-audit finding C-09).
+Not built yet: role and grant administration, organization and course writes,
+and guardian messages for minors (the email
+path is not designed yet, audit finding C-09). The endpoint groups listed above
+are implemented in this checkout; database integration coverage still needs a
+migrated `TEST_DATABASE_URL` database.
 
 ## Run it locally
 
@@ -108,6 +114,9 @@ The token must be RS256 and carry `sub`, `email`, `email_verified`, `name` and
 | `CURSOR_SECRET` | random per start | Signs page cursors. Set it (32+ characters) so cursors survive a restart |
 | `CLIENT_IP_HEADER` | none | Header with the real client IP behind the edge, such as `CF-Connecting-IP` |
 | `PUBLIC_BASE_URL` | none | CDN host, for `public_base` on public Runs |
+| `CONTENT_HOST` | none | Gated content origin; set with `CONTENT_TOKEN_SECRET` |
+| `CONTENT_TOKEN_SECRET` | none | At least 32 bytes; signs short-lived gated content URLs |
+| `INTERNAL_SERVICE_TOKENS` | none | JSON object of service name to bearer token, for example `{"forum":"...","content-host":"..."}` |
 | `PROBLEM_BASE` | `https://commons.example/problems/` | Prefix of problem `type`s. A placeholder until release |
 
 ## Tests
@@ -125,6 +134,15 @@ TEST_DATABASE_URL="postgres://postgres@localhost:5432/commons_dev?sslmode=disabl
 
 They make their own Org, Courses, Runs and Users with random names, so they do
 not need the seed and can run repeatedly.
+
+## Assumptions
+
+- Core's `notice` table has the `forum` kind enabled. The internal Forum
+  endpoint inserts the same `user_id`, `kind`, and `text` fields read by
+  `GET /users/me`.
+- Configure separate bearer credentials for Forum and the content host with
+  `INTERNAL_SERVICE_TOKENS`; these routes reject calls when their credential
+  is not configured.
 
 ## Layout
 
@@ -162,6 +180,11 @@ commons `HANDOVER.md` lists as "Pending in src/":
 They belong in `commons/src/migrations`. Once commons has them, delete the file
 here.
 
+The following endpoint migrations also need to move to `commons/src/migrations`
+after Core review: `20261221000200_api_qb_build_job_kind.sql` adds the
+documented `qb.build` job kind, and `20261221000300_api_certificates.sql` adds
+the certificate read model and `certified` enrolment status.
+
 ## Assumptions
 
 Points the docs mark _(assumed)_ or leave open, taken as follows:
@@ -177,3 +200,6 @@ Points the docs mark _(assumed)_ or leave open, taken as follows:
   format is confirmed.
 - Catalogue reads are `Cache-Control: public, max-age=60` when anonymous.
 - `GET /orgs/{id}` shows `external_ref` only to holders of `org.update`.
+- Certificate records use the local stop-gap `certificate` table with `id`,
+  `enrolment_id`, `serial`, `issued_at`, and `s3_key`. Certificate issuing is a
+  worker responsibility and is not implemented by these endpoints.

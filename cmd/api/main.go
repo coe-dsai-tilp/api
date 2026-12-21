@@ -15,6 +15,7 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/config"
 	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/server"
+	"github.com/coe-dsai-tilp/api/internal/uploads"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
@@ -52,15 +53,23 @@ func run(log *slog.Logger) error {
 		verifier.OIDC = &auth.OIDC{Issuer: cfg.OIDCIssuer, Audience: cfg.OIDCAudience, JWKSURL: cfg.OIDCJWKSURL}
 	}
 
+	var uploadStore uploads.Store
+	if cfg.S3Bucket != "" {
+		uploadStore = uploads.NewS3(cfg.S3Endpoint, cfg.S3Region, cfg.S3Bucket, cfg.S3AccessKey, cfg.S3SecretKey)
+	}
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: server.New(server.Deps{
-			Pool:           pool,
-			Verifier:       verifier,
-			Pager:          web.NewPager(cfg.CursorSecret),
-			Log:            log,
-			ClientIPHeader: cfg.ClientIPHeader,
-			PublicBaseURL:  cfg.PublicBaseURL,
+			Pool:                  pool,
+			Verifier:              verifier,
+			Pager:                 web.NewPager(cfg.CursorSecret),
+			Log:                   log,
+			ClientIPHeader:        cfg.ClientIPHeader,
+			PublicBaseURL:         cfg.PublicBaseURL,
+			UploadStore:           uploadStore,
+			ContentHost:           cfg.ContentHost,
+			ContentTokenSecret:    cfg.ContentTokenSecret,
+			InternalServiceTokens: cfg.InternalServiceTokens,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

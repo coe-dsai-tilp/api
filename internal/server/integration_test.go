@@ -333,3 +333,54 @@ func TestTokensAndPublicReads(t *testing.T) {
 	e.expect(e.do("GET", "/no/such/thing", "", "", ""), 404, "not-found")
 	e.expect(e.do("GET", "/runs/not-a-run", "", "", ""), 404, "not-found")
 }
+
+func TestProgressAndCompletion(t *testing.T) {
+	e := setup(t)
+	_, run, _, _ := e.fixtures()
+	user := e.user("learner")
+	e.expect(e.do("GET", "/users/me", user, "", ""), 200, "")
+	body := onboardingBody
+	var notices []map[string]any
+	var raw []byte
+	if err := e.pool.QueryRow(context.Background(), `SELECT value FROM platform_setting WHERE key = 'consent_notices'`).Scan(&raw); err == nil {
+		_ = json.Unmarshal(raw, &notices)
+		var cs []string
+		for _, n := range notices {
+			if n["required"] == true {
+				cs = append(cs, fmt.Sprintf(`{"purpose":%q,"action":"grant","notice_version":%q,"notice_sha256":%q}`, n["purpose"], n["notice_version"], n["notice_sha256"]))
+			}
+		}
+		body = `{"date_of_birth":"2001-02-03","consents":[` + strings.Join(cs, ",") + `]}`
+	}
+	e.expect(e.do("POST", "/users/me/onboarding", user, "application/json", body), 200, "")
+	r := e.do("POST", "/runs/"+run+"/enrolments", user, "", "")
+	e.expect(r, 201, "")
+	eid := r.body["id"].(string)
+	item := run + "-01"
+	path := "/enrolments/" + eid + "/progress/" + item
+	e.expect(e.do("PUT", path, user, "application/json", `{"state":"in_progress","last_position":17}`), 200, "")
+	r = e.do("GET", "/enrolments/"+eid+"/progress", user, "", "")
+	e.expect(r, 200, "")
+	items := r.body["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["state"] != "in_progress" {
+		t.Fatalf("progress list: %s", r.raw)
+	}
+	// Backward state changes leave the current state intact.
+	r = e.do("PUT", path, user, "application/json", `{"state":"not_started","last_position":2}`)
+	e.expect(r, 200, "")
+	if r.body["state"] != "in_progress" {
+		t.Fatalf("progress moved backwards: %s", r.raw)
+	}
+	// Explicit completion may leave unfinished items as they are.
+	r = e.do("POST", "/enrolments/"+eid+"/complete", user, "application/json", `{"mark_items_done":false}`)
+	e.expect(r, 200, "")
+	if r.body["status"] != "completed" {
+		t.Fatalf("completion: %s", r.raw)
+	}
+	e.expect(e.do("POST", "/enrolments/"+eid+"/complete", user, "application/json", `{}`), 409, "invalid-transition")
+	r = e.do("GET", "/users/me/completed-courses?limit=5", user, "", "")
+	e.expect(r, 200, "")
+	if len(r.body["items"].([]any)) != 1 {
+		t.Fatalf("completed courses: %s", r.raw)
+	}
+}
