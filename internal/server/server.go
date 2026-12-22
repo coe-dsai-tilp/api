@@ -18,6 +18,7 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/jobs"
 	"github.com/coe-dsai-tilp/api/internal/questionbank"
 	"github.com/coe-dsai-tilp/api/internal/revisions"
+	"github.com/coe-dsai-tilp/api/internal/roles"
 	"github.com/coe-dsai-tilp/api/internal/runs"
 	"github.com/coe-dsai-tilp/api/internal/settings"
 	"github.com/coe-dsai-tilp/api/internal/uploads"
@@ -43,6 +44,7 @@ type Deps struct {
 func New(d Deps) http.Handler {
 	a := &auth.Authenticator{Verifier: d.Verifier, Pool: d.Pool, Log: d.Log}
 	u := &users.Handlers{Pool: d.Pool, Pager: d.Pager, Log: d.Log}
+	roleHandlers := &roles.Handlers{Pool: d.Pool, Pager: d.Pager}
 	c := &catalogue.Handlers{Pool: d.Pool, Pager: d.Pager, PublicBaseURL: d.PublicBaseURL}
 	e := &enrolments.Handlers{Pool: d.Pool, Pager: d.Pager, Log: d.Log, UploadStore: d.UploadStore}
 	j := &jobs.Handlers{Pool: d.Pool}
@@ -90,6 +92,18 @@ func New(d Deps) http.Handler {
 	route("POST "+v1+"/users/{id}/suspend", auth.Onboarded, u.SuspendUser)
 	route("POST "+v1+"/users/{id}/unsuspend", auth.Onboarded, u.UnsuspendUser)
 	route("POST "+v1+"/users/{id}/identity-correction", auth.Onboarded, u.IdentityCorrection)
+	route("GET "+v1+"/users/me/notices", auth.SignedIn, u.ListNotices)
+	route("POST "+v1+"/users/me/notices/{id}/read", auth.SignedIn, u.MarkNoticeRead)
+	// 5.2 Roles and grants.
+	route("POST "+v1+"/role-grants", auth.Onboarded, roleHandlers.CreateGrants)
+	route("GET "+v1+"/role-grants", auth.Onboarded, roleHandlers.ListGrants)
+	route("GET "+v1+"/role-grants/{id}", auth.Onboarded, roleHandlers.GetGrant)
+	route("POST "+v1+"/role-grants/search", auth.Onboarded, roleHandlers.SearchGrants)
+	route("POST "+v1+"/role-grants/{id}/end", auth.Onboarded, roleHandlers.EndGrant)
+	route("GET "+v1+"/roles", auth.SignedIn, roleHandlers.ListRoles)
+	route("GET "+v1+"/roles/{name}", auth.SignedIn, roleHandlers.GetRole)
+	route("POST "+v1+"/roles", auth.Onboarded, roleHandlers.CreateRole)
+	route("PUT "+v1+"/roles/{name}", auth.Onboarded, roleHandlers.PutRole)
 
 	// 5.3 Orgs and courses. Public reads.
 	route("GET "+v1+"/orgs", auth.PublicRead, c.ListOrgs)
