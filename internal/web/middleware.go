@@ -108,19 +108,19 @@ func SecurityHeaders(origins []string) func(http.Handler) http.Handler {
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 
 			origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
-			if origin != "" {
+			// Always, so a cache never serves an answer made for another origin.
+			if len(allowed) > 0 {
 				h.Add("Vary", "Origin")
+			}
+			if origin != "" {
 				if _, ok := allowed[origin]; ok {
 					h.Set("Access-Control-Allow-Origin", origin)
 					h.Set("Access-Control-Expose-Headers", "ETag, Location, Retry-After, X-Request-Id")
-				} else if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
-					http.Error(w, "origin is not allowed", http.StatusForbidden)
-					return
 				}
 			}
 			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 				if _, ok := allowed[origin]; !ok {
-					http.Error(w, "origin is not allowed", http.StatusForbidden)
+					WriteProblem(w, r, Problem(Forbidden, "The origin is not allowed."))
 					return
 				}
 				h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
@@ -146,6 +146,7 @@ type rateWindow struct {
 func CourseSearchRateLimit(perMinute int) func(http.Handler) http.Handler {
 	var mu sync.Mutex
 	windows := map[string]rateWindow{}
+	var swept time.Time
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if perMinute <= 0 || r.Method != http.MethodPost || r.URL.Path != "/api/v1/courses/search" {
@@ -164,7 +165,10 @@ func CourseSearchRateLimit(perMinute int) func(http.Handler) http.Handler {
 			}
 			window.count++
 			windows[key] = window
-			if len(windows) > 10000 {
+			// At most once a minute, so a busy minute does not walk the map
+			// on every request.
+			if len(windows) > 10000 && now.Sub(swept) >= time.Minute {
+				swept = now
 				for k, value := range windows {
 					if now.Sub(value.start) >= time.Minute {
 						delete(windows, k)
@@ -196,6 +200,9 @@ func (s *statusRecorder) WriteHeader(code int) {
 	}
 	s.ResponseWriter.WriteHeader(code)
 }
+
+// Unwrap lets http.ResponseController reach the connection.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 func (s *statusRecorder) Write(b []byte) (int, error) {
 	if s.status == 0 {

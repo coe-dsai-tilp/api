@@ -90,8 +90,8 @@ func (h *Handlers) CreateOrg(w http.ResponseWriter, r *http.Request) error {
 	if name == "" {
 		errs = append(errs, web.FieldError{Pointer: "/name", Message: "Required."})
 	}
-	if kind == "" {
-		errs = append(errs, web.FieldError{Pointer: "/kind", Message: "Required."})
+	if !slices.Contains([]string{"hei", "partner", "platform"}, kind) {
+		errs = append(errs, web.FieldError{Pointer: "/kind", Message: "One of hei, partner and platform."})
 	}
 	if len(errs) > 0 {
 		return web.Invalid(errs...)

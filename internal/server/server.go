@@ -185,9 +185,10 @@ func New(d Deps) http.Handler {
 	return web.Chain(mux,
 		web.RequestIDMiddleware,
 		web.ClientIPMiddleware(d.ClientIPHeader),
-		web.CourseSearchRateLimit(d.CourseSearchRateLimit),
 		web.AccessLog(d.Log),
 		web.Recover(d.Log),
 		web.SecurityHeaders(d.CORSOrigins),
+		// Last, so a 429 is logged and carries the headers above.
+		web.CourseSearchRateLimit(d.CourseSearchRateLimit),
 	)
 }

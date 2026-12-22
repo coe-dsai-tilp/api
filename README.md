@@ -84,7 +84,6 @@ merge; `master` is a separate history and is not included here.
 | 26 | GET | `/api/v1/orgs/{id}` | PublicRead | Get an org (`GetOrg`) |
 | 27 | GET | `/api/v1/orgs/{id}/courses` | PublicRead | List an org's courses (`ListOrgCourses`) |
 | 28 | GET | `/api/v1/courses` | PublicRead | List courses (`ListCourses`) |
-| 28a | POST | `/api/v1/courses/search` | PublicRead | Search public courses (`SearchCourses`) |
 | 29 | GET | `/api/v1/courses/{course}` | PublicRead | Get a course (`GetCourse`) |
 | 30 | GET | `/api/v1/courses/{course}/runs` | PublicRead | List a course's runs (`ListCourseRuns`) |
 | 31 | GET | `/api/v1/courses/{course}/runs/{rrr}` | PublicRead | Get a run by course run code (`GetCourseRun`) |
@@ -188,7 +187,7 @@ Reading is decided by the flow-3 decision table in `internal/access`
 | `PROBLEM_BASE` | Prefix for problem type URIs | `https://commons.example/problems/` |
 | `CLIENT_IP_HEADER` | Header trusted for the client IP | — |
 | `CORS_ORIGINS` | Comma-separated browser origins allowed by the API; security headers are always sent | none |
-| `COURSE_SEARCH_RATE_LIMIT` | Fallback course-search requests per minute per client IP | `120` |
+| `COURSE_SEARCH_RATE_LIMIT` | Fallback course-search requests per minute per client IP. Behind a proxy, set `CLIENT_IP_HEADER`, or all users share one count | `120` |
 | `SERVICE_TOKENS` | Internal service credentials, `name=token` pairs | — |
 | `S3_ENDPOINT`, `S3_REGION` | Upload store endpoint/region | `https://s3.ap-south-1.amazonaws.com`, `ap-south-1` |
 | `S3_UPLOADS_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | Upload store bucket (access key/secret required when set) | unset = uploads disabled |

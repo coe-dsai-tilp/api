@@ -103,12 +103,22 @@ func main() {
 			_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended('commons-api-migrations', 0))`)
 		}()
 	}
-	_, err = conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version varchar(128) PRIMARY KEY, checksum text)`)
-	fail(err)
-	_, err = conn.Exec(ctx, `ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text`)
-	fail(err)
+	// status only reads.
+	if os.Args[1] != "status" {
+		_, err = conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version varchar(128) PRIMARY KEY, checksum text)`)
+		fail(err)
+		_, err = conn.Exec(ctx, `ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text`)
+		fail(err)
+	}
+	var exists bool
+	fail(conn.QueryRow(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&exists))
+	// to_jsonb reads checksum even where the column is not there yet.
+	query := `SELECT version, to_jsonb(s) ->> 'checksum' FROM schema_migrations s`
+	if !exists {
+		query = `SELECT NULL::text, NULL::text WHERE false`
+	}
 	applied := map[string]*string{}
-	rows, err := conn.Query(ctx, `SELECT version, checksum FROM schema_migrations`)
+	rows, err := conn.Query(ctx, query)
 	fail(err)
 	for rows.Next() {
 		var v string
@@ -122,8 +132,11 @@ func main() {
 	case "status":
 		for _, m := range migs {
 			mark := "[ ]"
-			if _, ok := applied[m.version]; ok {
+			if checksum, ok := applied[m.version]; ok {
 				mark = "[X]"
+				if checksum != nil && *checksum != m.checksum {
+					mark = "[!]" // applied, and the file has changed since
+				}
 			}
 			fmt.Printf("%s %s_%s\n", mark, m.version, m.name)
 		}
@@ -229,7 +242,8 @@ func load(dirs []string) ([]migration, error) {
 				return nil, fmt.Errorf("%s: %w", e.Name(), err)
 			}
 			mig.version, mig.name = m[1], m[2]
-			sum := sha256.Sum256(b)
+			// Line endings differ between checkouts, so they are not counted.
+			sum := sha256.Sum256([]byte(strings.ReplaceAll(string(b), "\r\n", "\n")))
 			mig.checksum = hex.EncodeToString(sum[:])
 			out = append(out, mig)
 		}

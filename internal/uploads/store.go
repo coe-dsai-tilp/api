@@ -145,28 +145,45 @@ func (s *S3) PutPart(ctx context.Context, key, id string, n int, body io.Reader,
 	defer r.Body.Close()
 	return strings.Trim(r.Header.Get("ETag"), "\""), nil
 }
+
+// ListParts reads every page; S3 returns at most 1000 parts in one.
 func (s *S3) ListParts(ctx context.Context, key, id string) ([]Part, error) {
-	q := url.Values{"uploadId": {id}}.Encode()
-	r, e := s.request(ctx, "GET", key, q, nil, nil)
-	if e != nil {
-		return nil, e
+	var out []Part
+	marker := ""
+	for {
+		q := url.Values{"uploadId": {id}}
+		if marker != "" {
+			q.Set("part-number-marker", marker)
+		}
+		r, e := s.request(ctx, "GET", key, q.Encode(), nil, nil)
+		if e != nil {
+			return nil, e
+		}
+		var x struct {
+			Parts []struct {
+				Number int    `xml:"PartNumber"`
+				ETag   string `xml:"ETag"`
+				Size   int64  `xml:"Size"`
+			} `xml:"Part"`
+			IsTruncated bool   `xml:"IsTruncated"`
+			Next        string `xml:"NextPartNumberMarker"`
+		}
+		e = xml.NewDecoder(r.Body).Decode(&x)
+		r.Body.Close()
+		if e != nil {
+			return nil, e
+		}
+		for _, p := range x.Parts {
+			out = append(out, Part{p.Number, strings.Trim(p.ETag, "\""), p.Size})
+		}
+		if !x.IsTruncated {
+			return out, nil
+		}
+		if x.Next == "" || x.Next == marker {
+			return nil, fmt.Errorf("S3 ListParts: truncated without a new marker")
+		}
+		marker = x.Next
 	}
-	defer r.Body.Close()
-	var x struct {
-		Parts []struct {
-			Number int    `xml:"PartNumber"`
-			ETag   string `xml:"ETag"`
-			Size   int64  `xml:"Size"`
-		} `xml:"Part"`
-	}
-	if e = xml.NewDecoder(r.Body).Decode(&x); e != nil {
-		return nil, e
-	}
-	out := make([]Part, 0, len(x.Parts))
-	for _, p := range x.Parts {
-		out = append(out, Part{p.Number, strings.Trim(p.ETag, "\""), p.Size})
-	}
-	return out, nil
 }
 func (s *S3) Complete(ctx context.Context, key, id string, parts []Part) error {
 	sort.Slice(parts, func(i, j int) bool { return parts[i].Number < parts[j].Number })
@@ -178,10 +195,22 @@ func (s *S3) Complete(ctx context.Context, key, id string, parts []Part) error {
 	b.WriteString("</CompleteMultipartUpload>")
 	q := url.Values{"uploadId": {id}}.Encode()
 	r, e := s.request(ctx, "POST", key, q, []byte(b.String()), http.Header{"Content-Type": []string{"application/xml"}})
-	if e == nil {
-		r.Body.Close()
+	if e != nil {
+		return e
 	}
-	return e
+	defer r.Body.Close()
+	// S3 can answer 200 and report the failure in the body.
+	var x struct {
+		XMLName xml.Name
+		Code    string `xml:"Code"`
+	}
+	if e := xml.NewDecoder(r.Body).Decode(&x); e != nil {
+		return fmt.Errorf("S3 CompleteMultipartUpload: %w", e)
+	}
+	if x.XMLName.Local != "CompleteMultipartUploadResult" {
+		return fmt.Errorf("S3 CompleteMultipartUpload: %s %s", x.XMLName.Local, x.Code)
+	}
+	return nil
 }
 func (s *S3) Abort(ctx context.Context, key, id string) error {
 	q := url.Values{"uploadId": {id}}.Encode()

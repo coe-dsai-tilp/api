@@ -45,6 +45,25 @@ type Bank struct {
 	Latest *Version            `json:"latest"`
 }
 
+// refuse is the answer to a caller without the permission: 404 when they may
+// not see the Course at all, so that it does not show that the Course exists.
+func (h *Handlers) refuse(ctx context.Context, userID, courseID, orgID, detail string) error {
+	read, err := authz.QuestionBankRead(ctx, h.Pool, userID, courseID, orgID)
+	if err != nil {
+		return err
+	}
+	if !read {
+		visible, err := catalogue.CourseVisible(ctx, h.Pool, userID, &catalogue.Course{ID: courseID, OrgID: orgID})
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return web.Problem(web.NotFound, "No such course.")
+		}
+	}
+	return web.Problem(web.Forbidden, detail)
+}
+
 func (h *Handlers) course(ctx context.Context, ref string, userID string, write bool) (catalogue.CourseRef, string, error) {
 	var c catalogue.CourseRef
 	var orgID string
@@ -61,7 +80,7 @@ func (h *Handlers) course(ctx context.Context, ref string, userID string, write 
 			return c, "", err
 		}
 		if !ok {
-			return c, "", web.Problem(web.Forbidden, "qb.write is required.")
+			return c, "", h.refuse(ctx, userID, c.ID, orgID, "qb.write is required.")
 		}
 	} else {
 		ok, err := authz.QuestionBankRead(ctx, h.Pool, userID, c.ID, orgID)
@@ -69,7 +88,7 @@ func (h *Handlers) course(ctx context.Context, ref string, userID string, write 
 			return c, "", err
 		}
 		if !ok {
-			return c, "", web.Problem(web.Forbidden, "qb.write or run.write is required.")
+			return c, "", h.refuse(ctx, userID, c.ID, orgID, "qb.write or run.write is required.")
 		}
 	}
 	return c, orgID, nil

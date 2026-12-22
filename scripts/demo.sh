@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A guided demo of the Core API, one step at a time. Run the server first:
 #   DEV_AUTH=1 go run ./cmd/api
-# and load the seed (go run ./cmd/migrate seed). Then: bash scripts/demo.sh
+# and load the seed (APP_ENV=development go run ./cmd/migrate seed). Then: bash scripts/demo.sh
 #
 # Each run uses fresh users (dev:asha_<n>), so it can be repeated.
 

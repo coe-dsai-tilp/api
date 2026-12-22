@@ -17,3 +17,8 @@ kc_token*.txt
 # Python
 __pycache__/
 *.py[cod]
+
+# Go test and build leftovers
+/dist/
+*.test
+*.out

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -292,6 +293,8 @@ func (h *Handlers) Get(w http.ResponseWriter, r *http.Request) error {
 	return web.WriteJSON(w, http.StatusOK, u)
 }
 
+const partTimeout = 10 * time.Minute
+
 func (h *Handlers) PutPart(w http.ResponseWriter, r *http.Request) error {
 	if err := h.missingStore(); err != nil {
 		return err
@@ -321,6 +324,13 @@ func (h *Handlers) PutPart(w http.ResponseWriter, r *http.Request) error {
 	digest, err := parseDigest(r.Header.Get("Content-Digest"))
 	if err != nil {
 		return web.InvalidField("?Content-Digest", "Send Content-Digest: sha-256=:<base64 SHA-256>:.")
+	}
+	// A part is large, so it gets longer than the server's ReadTimeout and
+	// WriteTimeout _(assumed: 10 minutes)_.
+	rc := http.NewResponseController(w)
+	deadline := time.Now().Add(partTimeout)
+	if err := errors.Join(rc.SetReadDeadline(deadline), rc.SetWriteDeadline(deadline)); err != nil {
+		return err
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(u.PartSize)+1))
 	if err != nil {

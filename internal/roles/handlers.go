@@ -775,6 +775,11 @@ func (h *Handlers) PutRole(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
+	// Without role.update here no one could edit a role again _(assumed)_.
+	if name == "platform_admin" && !slices.Contains(req.Permissions, "role.update") {
+		return web.InvalidField("/permissions", "platform_admin must keep role.update.")
+	}
+
 	var rl roleJSON
 	err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
 		cur, err := scanRole(tx.QueryRow(ctx, `

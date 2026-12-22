@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/coe-dsai-tilp/api/internal/access"
 	"github.com/coe-dsai-tilp/api/internal/audit"
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/authz"
@@ -164,16 +165,43 @@ func (h *Handlers) Schedule(w http.ResponseWriter, r *http.Request) error {
 	if run.CurrentRev == nil {
 		return web.Problem(web.NotFound, "This run has no current revision.")
 	}
-	var schedule json.RawMessage
-	err = h.Pool.QueryRow(ctx, `SELECT revisions -> ($2-1) -> 'schedule' FROM run WHERE id=$1`, run.ID, *run.CurrentRev).Scan(&schedule)
+	var raw json.RawMessage
+	err = h.Pool.QueryRow(ctx, `SELECT revisions -> ($2-1) -> 'schedule' FROM run WHERE id=$1`, run.ID, *run.CurrentRev).Scan(&raw)
 	if err != nil {
 		return err
 	}
-	if len(schedule) == 0 || string(schedule) == "null" {
-		schedule = json.RawMessage(`{}`)
+	schedule := map[string]json.RawMessage{}
+	if len(raw) != 0 {
+		if err := json.Unmarshal(raw, &schedule); err != nil {
+			return err
+		}
+	}
+	// Only the items the outline shows this caller, so the schedule does not
+	// name hidden ones.
+	rv, err := access.CurrentRevision(ctx, h.Pool, run)
+	if err != nil {
+		return err
+	}
+	c, err := access.CallerFor(ctx, h.Pool, permissionCaller(ctx), run)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	for id := range schedule {
+		if rv == nil {
+			delete(schedule, id)
+			continue
+		}
+		it := rv.Find(id)
+		if it == nil || !access.Decide(c, run, it, now).Found {
+			delete(schedule, id)
+		}
+	}
+	if schedule == nil {
+		schedule = map[string]json.RawMessage{}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	return web.WriteJSON(w, http.StatusOK, json.RawMessage(schedule))
+	return web.WriteJSON(w, http.StatusOK, schedule)
 }
 
 type createRequest struct {
