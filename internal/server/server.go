@@ -42,7 +42,7 @@ type Deps struct {
 // New builds the HTTP handler.
 func New(d Deps) http.Handler {
 	a := &auth.Authenticator{Verifier: d.Verifier, Pool: d.Pool, Log: d.Log}
-	u := &users.Handlers{Pool: d.Pool, Log: d.Log}
+	u := &users.Handlers{Pool: d.Pool, Pager: d.Pager, Log: d.Log}
 	c := &catalogue.Handlers{Pool: d.Pool, Pager: d.Pager, PublicBaseURL: d.PublicBaseURL}
 	e := &enrolments.Handlers{Pool: d.Pool, Pager: d.Pager, Log: d.Log, UploadStore: d.UploadStore}
 	j := &jobs.Handlers{Pool: d.Pool}

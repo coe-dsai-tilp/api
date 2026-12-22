@@ -25,10 +25,11 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
-// Handlers serves /users/me.
+// Handlers serves /users/me and user admin endpoints.
 type Handlers struct {
-	Pool *pgxpool.Pool
-	Log  *slog.Logger
+	Pool  *pgxpool.Pool
+	Pager *web.Pager
+	Log   *slog.Logger
 }
 
 func (h *Handlers) writeUser(w http.ResponseWriter, r *http.Request, u *identity.User) error {
