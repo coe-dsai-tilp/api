@@ -22,7 +22,7 @@ ALTER TABLE audit_event ADD CONSTRAINT audit_event_action_check CHECK (action = 
   'enrolment.create', 'enrolment.reactivate', 'enrolment.withdraw',
   'enrolment.remove', 'certificate.issue', 'setting.update', 'audit.search',
   'certificate.revoke', 'consent.read', 'incident.open', 'incident.close',
-  'revision.build', 'qb.build', 'enrolment.complete', 'notice.create']));
+  'revision.build', 'qb.build', 'enrolment.complete', 'enrolment.certify', 'notice.create']));
 
 ALTER TABLE audit_event DROP CONSTRAINT audit_event_object_type_check;
 ALTER TABLE audit_event ADD CONSTRAINT audit_event_object_type_check CHECK (object_type = ANY (ARRAY[
@@ -40,7 +40,7 @@ SET LOCAL lock_timeout = '5s';
 
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM audit_event WHERE action IN ('revision.build', 'qb.build', 'enrolment.complete', 'notice.create')
+  IF EXISTS (SELECT 1 FROM audit_event WHERE action IN ('revision.build', 'qb.build', 'enrolment.complete', 'enrolment.certify', 'notice.create')
              OR object_type IN ('job', 'notice')) THEN
     RAISE EXCEPTION 'cannot roll back while audit events use the added actions or object types';
   END IF;

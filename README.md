@@ -9,8 +9,8 @@ This branch is the merged result of the former `sahil`, `ekam`, and
 conflicts). `develop` and `sahil`/`feature`/`ekam` remote branches were deleted after the
 merge; `master` is a separate history and is not included here.
 
-**Totals:** 83 API endpoints (80 under `/api/v1` + 3 internal service endpoints), plus
-`GET /healthz`. By method: 43 GET, 32 POST, 4 PATCH, 4 PUT, 1 DELETE.
+**Totals:** 84 API endpoints (81 under `/api/v1` + 3 internal service endpoints), plus
+`GET /healthz`. By method: 43 GET, 33 POST, 4 PATCH, 4 PUT, 1 DELETE.
 
 ## Conventions
 
@@ -69,14 +69,14 @@ merge; `master` is a separate history and is not included here.
 | 16 | POST | `/api/v1/role-grants` * | Onboarded | Create role grants (`CreateGrants`) |
 | 17 | GET | `/api/v1/role-grants` | Onboarded | List role grants (`ListGrants`) |
 | 18 | GET | `/api/v1/role-grants/{id}` | Onboarded | Get a role grant (`GetGrant`) |
-| 19 | POST | `/api/v1/role-grants/search` * | Onboarded | Search role grants (`SearchGrants`) |
+| 19 | POST | `/api/v1/role-grants/search` | Onboarded | Search role grants (`SearchGrants`) |
 | 20 | POST | `/api/v1/role-grants/{id}/end` * | Onboarded | End a role grant (`EndGrant`) |
 | 21 | GET | `/api/v1/roles` | SignedIn | List roles (`ListRoles`) |
 | 22 | GET | `/api/v1/roles/{name}` | SignedIn | Get a role (`GetRole`) |
 | 23 | POST | `/api/v1/roles` * | Onboarded | Create a role (`CreateRole`) |
 | 24 | PUT | `/api/v1/roles/{name}` | Onboarded | Replace a role (`PutRole`) |
 
-## 5.3 Orgs and courses — 11 endpoints
+## 5.3 Orgs and courses — 12 endpoints
 
 | # | Method | Endpoint | Access | Purpose |
 |---|---|---|---|---|
@@ -91,33 +91,34 @@ merge; `master` is a separate history and is not included here.
 | 33 | PATCH | `/api/v1/orgs/{id}` | Onboarded | Patch an org (`PatchOrg`) |
 | 34 | POST | `/api/v1/orgs/{id}/courses` * | Onboarded | Create a course (`CreateCourse`) |
 | 35 | PATCH | `/api/v1/courses/{course}` | Onboarded | Patch a course (`PatchCourse`) |
+| 36 | POST | `/api/v1/courses/search` | PublicRead | Search the catalogue (`SearchCourses`) |
 
 ## 5.4 Runs and revisions — 14 endpoints
 
 | # | Method | Endpoint | Access | Purpose |
 |---|---|---|---|---|
-| 36 | GET | `/api/v1/runs/{run}` | PublicRead | Get a run (`GetRun`) |
-| 37 | POST | `/api/v1/courses/{course}/runs` * | Onboarded | Create a run (`Create`) |
-| 38 | GET | `/api/v1/runs` | Onboarded | List runs (`List`) |
-| 39 | PATCH | `/api/v1/runs/{run}` | Onboarded | Patch a run (`Patch`) |
-| 40 | POST | `/api/v1/runs/{run}/submit` * | Onboarded | Submit a run (`Submit`) |
-| 41 | POST | `/api/v1/runs/{run}/approve` * | Onboarded | Approve a run (`Approve`) |
-| 42 | POST | `/api/v1/runs/{run}/reject` * | Onboarded | Reject a run (`Reject`) |
-| 43 | POST | `/api/v1/runs/{run}/archive` * | Onboarded | Archive a run (`Archive`) |
-| 44 | POST | `/api/v1/runs/{run}/suspend` * | Onboarded | Suspend a run (`Suspend`) |
-| 45 | POST | `/api/v1/runs/{run}/restore` * | Onboarded | Restore a run (`Restore`) |
-| 46 | POST | `/api/v1/runs/{run}/revisions` * | Onboarded | Append/schedule a revision (`Create`), starts a `revision.build` job for bundle/forge |
-| 47 | GET | `/api/v1/runs/{run}/revisions` | Onboarded | List revisions (`List`) |
-| 48 | GET | `/api/v1/runs/{run}/revisions/{rev_no}` | Onboarded | Get one revision, optional `?include=manifest` (`One`) |
-| 49 | GET | `/api/v1/runs/{run}/schedule` | PublicRead | Current revision schedule (`Schedule`) |
+| 37 | GET | `/api/v1/runs/{run}` | PublicRead | Get a run (`GetRun`) |
+| 38 | POST | `/api/v1/courses/{course}/runs` * | Onboarded | Create a run (`Create`) |
+| 39 | GET | `/api/v1/runs` | Onboarded | List runs (`List`) |
+| 40 | PATCH | `/api/v1/runs/{run}` | Onboarded | Patch a run (`Patch`) |
+| 41 | POST | `/api/v1/runs/{run}/submit` * | Onboarded | Submit a run (`Submit`) |
+| 42 | POST | `/api/v1/runs/{run}/approve` * | Onboarded | Approve a run (`Approve`) |
+| 43 | POST | `/api/v1/runs/{run}/reject` * | Onboarded | Reject a run (`Reject`) |
+| 44 | POST | `/api/v1/runs/{run}/archive` * | Onboarded | Archive a run (`Archive`) |
+| 45 | POST | `/api/v1/runs/{run}/suspend` * | Onboarded | Suspend a run (`Suspend`) |
+| 46 | POST | `/api/v1/runs/{run}/restore` * | Onboarded | Restore a run (`Restore`) |
+| 47 | POST | `/api/v1/runs/{run}/revisions` * | Onboarded | Append/schedule a revision (`Create`), starts a `revision.build` job for bundle/forge |
+| 48 | GET | `/api/v1/runs/{run}/revisions` | Onboarded | List revisions (`List`) |
+| 49 | GET | `/api/v1/runs/{run}/revisions/{rev_no}` | Onboarded | Get one revision, optional `?include=manifest` (`One`) |
+| 50 | GET | `/api/v1/runs/{run}/schedule` | PublicRead | Current revision schedule (`Schedule`) |
 
 ## 5.6 Reading content (flow 3) — 3 endpoints
 
 | # | Method | Endpoint | Access | Purpose |
 |---|---|---|---|---|
-| 50 | GET | `/api/v1/runs/{run}/items` | PublicRead | Run outline (`Outline`) |
-| 51 | GET | `/api/v1/runs/{run}/items/{item_id}` | PublicRead | One item (`Item`) |
-| 52 | GET | `/api/v1/runs/{run}/items/{item_id}/files` | PublicRead | Item files, `?path=` (`File`) |
+| 51 | GET | `/api/v1/runs/{run}/items` | PublicRead | Run outline (`Outline`) |
+| 52 | GET | `/api/v1/runs/{run}/items/{item_id}` | PublicRead | One item (`Item`) |
+| 53 | GET | `/api/v1/runs/{run}/items/{item_id}/files` | PublicRead | Item files, `?path=` (`File`) |
 
 Reading is decided by the flow-3 decision table in `internal/access`
 (teaser/preview/enrolled/staff rows); anonymous callers are allowed where the table permits.
@@ -126,47 +127,47 @@ Reading is decided by the flow-3 decision table in `internal/access`
 
 | # | Method | Endpoint | Access | Purpose |
 |---|---|---|---|---|
-| 53 | POST | `/api/v1/runs/{run}/enrolments` * | Onboarded | Enrol in a run (`Enrol`) |
-| 54 | GET | `/api/v1/users/me/enrolments` | SignedIn | My enrolments (`ListMine`) |
-| 55 | GET | `/api/v1/users/me/completed-courses` | SignedIn | My completed courses (`ListCompleted`) |
-| 56 | GET | `/api/v1/users/me/withdrawals` | SignedIn | My withdrawals (`ListWithdrawals`) |
-| 57 | GET | `/api/v1/enrolments/{id}` | Onboarded | Get an enrolment (`Get`) |
-| 58 | POST | `/api/v1/enrolments/{id}/withdraw` * | Onboarded | Withdraw from a run (`Withdraw`) |
-| 59 | GET | `/api/v1/enrolments/{id}/progress` | Onboarded | List progress (`ProgressList`) |
-| 60 | PUT | `/api/v1/enrolments/{id}/progress/{item_id}` | Onboarded | Record forward-only progress; hidden items refuse (`ProgressPut`) |
-| 61 | POST | `/api/v1/enrolments/{id}/complete` * | Onboarded | Complete an enrolment (`Complete`) |
-| 62 | GET | `/api/v1/enrolments/{id}/certificate` | SignedIn | Certificate with signed download (`Certificate`) |
-| 63 | GET | `/api/v1/users/me/certificates` | SignedIn | My certificates (`ListCertificates`) |
-| 64 | GET | `/api/v1/jobs/{id}` | SignedIn | Get a job; visible to its creator, run writers, or question-bank writers (`Get`) |
-| 65 | POST | `/api/v1/runs/{run}/uploads` * | Onboarded | Create a run upload (`CreateRunUpload`) |
-| 66 | POST | `/api/v1/courses/{course}/question-bank/uploads` * | Onboarded | Create a question-bank upload (`CreateBankUpload`) |
-| 67 | POST | `/api/v1/courses/{course}/question-bank/versions` * | Onboarded | Build a question bank; starts a `qb.build` job (`Build`) |
-| 68 | GET | `/api/v1/courses/{course}/question-bank` | Onboarded | Latest question-bank version (`Get`) |
-| 69 | GET | `/api/v1/courses/{course}/question-bank/versions` | Onboarded | List question-bank versions (`List`) |
-| 70 | GET | `/api/v1/courses/{course}/question-bank/versions/{version_no}` | Onboarded | One question-bank version (`One`) |
-| 71 | PUT | `/api/v1/uploads/{id}/parts/{n}` | SignedIn | Put an upload part, `Content-Digest` checked (`PutPart`) |
-| 72 | GET | `/api/v1/uploads/{id}` | SignedIn | Get an upload (`Get`) |
-| 73 | POST | `/api/v1/uploads/{id}/complete` * | SignedIn | Complete an upload (`Complete`) |
-| 74 | DELETE | `/api/v1/uploads/{id}` | SignedIn | Delete/abort an upload (`Delete`) |
+| 54 | POST | `/api/v1/runs/{run}/enrolments` * | Onboarded | Enrol in a run (`Enrol`) |
+| 55 | GET | `/api/v1/users/me/enrolments` | SignedIn | My enrolments (`ListMine`) |
+| 56 | GET | `/api/v1/users/me/completed-courses` | SignedIn | My completed courses (`ListCompleted`) |
+| 57 | GET | `/api/v1/users/me/withdrawals` | SignedIn | My withdrawals (`ListWithdrawals`) |
+| 58 | GET | `/api/v1/enrolments/{id}` | Onboarded | Get an enrolment (`Get`) |
+| 59 | POST | `/api/v1/enrolments/{id}/withdraw` * | Onboarded | Withdraw from a run (`Withdraw`) |
+| 60 | GET | `/api/v1/enrolments/{id}/progress` | Onboarded | List progress (`ProgressList`) |
+| 61 | PUT | `/api/v1/enrolments/{id}/progress/{item_id}` | Onboarded | Record forward-only progress; hidden items refuse (`ProgressPut`) |
+| 62 | POST | `/api/v1/enrolments/{id}/complete` * | Onboarded | Complete an enrolment (`Complete`) |
+| 63 | GET | `/api/v1/enrolments/{id}/certificate` | SignedIn | Certificate with signed download (`Certificate`) |
+| 64 | GET | `/api/v1/users/me/certificates` | SignedIn | My certificates (`ListCertificates`) |
+| 65 | GET | `/api/v1/jobs/{id}` | SignedIn | Get a job; visible to its creator, run writers, or question-bank writers (`Get`) |
+| 66 | POST | `/api/v1/runs/{run}/uploads` * | Onboarded | Create a run upload (`CreateRunUpload`) |
+| 67 | POST | `/api/v1/courses/{course}/question-bank/uploads` * | Onboarded | Create a question-bank upload (`CreateBankUpload`) |
+| 68 | POST | `/api/v1/courses/{course}/question-bank/versions` * | Onboarded | Build a question bank; starts a `qb.build` job (`Build`) |
+| 69 | GET | `/api/v1/courses/{course}/question-bank` | Onboarded | Latest question-bank version (`Get`) |
+| 70 | GET | `/api/v1/courses/{course}/question-bank/versions` | Onboarded | List question-bank versions (`List`) |
+| 71 | GET | `/api/v1/courses/{course}/question-bank/versions/{version_no}` | Onboarded | One question-bank version (`One`) |
+| 72 | PUT | `/api/v1/uploads/{id}/parts/{n}` | SignedIn | Put an upload part, `Content-Digest` checked (`PutPart`) |
+| 73 | GET | `/api/v1/uploads/{id}` | SignedIn | Get an upload (`Get`) |
+| 74 | POST | `/api/v1/uploads/{id}/complete` * | SignedIn | Complete an upload (`Complete`) |
+| 75 | DELETE | `/api/v1/uploads/{id}` | SignedIn | Delete/abort an upload (`Delete`) |
 
 ## 5.9 Platform — 5 endpoints
 
 | # | Method | Endpoint | Access | Purpose |
 |---|---|---|---|---|
-| 75 | GET | `/api/v1/settings` | Onboarded | List settings (`ListSettings`) |
-| 76 | GET | `/api/v1/settings/{key}` | Onboarded | Get a setting (`GetSetting`) |
-| 77 | PUT | `/api/v1/settings/{key}` | Onboarded | Put a setting (`PutSetting`) |
-| 78 | POST | `/api/v1/audit-events/search` | Onboarded | Search audit events (`SearchAudit`) |
-| 79 | GET | `/api/v1/audit-events` | Onboarded | List audit events (`ListAudit`) |
+| 76 | GET | `/api/v1/settings` | Onboarded | List settings (`ListSettings`) |
+| 77 | GET | `/api/v1/settings/{key}` | Onboarded | Get a setting (`GetSetting`) |
+| 78 | PUT | `/api/v1/settings/{key}` | Onboarded | Put a setting (`PutSetting`) |
+| 79 | POST | `/api/v1/audit-events/search` | Onboarded | Search audit events (`SearchAudit`) |
+| 80 | GET | `/api/v1/audit-events` | Onboarded | List audit events (`ListAudit`) |
 
 ## Internal API — 4 endpoints
 
 | # | Method | Endpoint | Access | Purpose |
 |---|---|---|---|---|
-| 80 | GET | `/api/v1/users/me/permissions` | PrivacyCall | Caller's permissions (`Permissions`) |
-| 81 | GET | `/internal/runs/{run}/scope` | Service token `forum` | Run scope chain (`RunScope`) |
-| 82 | POST | `/internal/notices` | Service token `forum` | Create a notice (`Notice`) |
-| 83 | GET | `/internal/gated-auth` | Service token `content` | Content-host auth subrequest (`GatedAuth`) |
+| 81 | GET | `/api/v1/users/me/permissions` | PrivacyCall | Caller's permissions (`Permissions`) |
+| 82 | GET | `/internal/runs/{run}/scope` | Service token `forum` | Run scope chain (`RunScope`) |
+| 83 | POST | `/internal/notices` | Service token `forum` | Create a notice (`Notice`) |
+| 84 | GET | `/internal/gated-auth` | Service token `content` | Content-host auth subrequest (`GatedAuth`) |
 
 `*` = honours `Idempotency-Key`. Any other path returns a 404 problem (`No such endpoint.`).
 
@@ -225,7 +226,7 @@ first for the QA folders).
 | `internal/platform` | Settings and audit log |
 | `internal/internalapi`, `internal/service` | Internal service endpoints and credentials |
 | `internal/auth`, `internal/authz`, `internal/reauth` | Token verification, `access_check()` grants, recent-sign-in checks |
-| `internal/web`, `internal/db`, `internal/ist`, `internal/idempotency`, `internal/audit`, `internal/identity`, `internal/config`, `internal/auditsearch`, `internal/settings` | Shared HTTP/problem/pagination helpers, DB, IST times, idempotency, audit, identity, config |
+| `internal/web`, `internal/db`, `internal/ist`, `internal/idempotency`, `internal/audit`, `internal/identity`, `internal/config`, `internal/settings` | Shared HTTP/problem/pagination helpers, DB, IST times, idempotency, audit, identity, config |
 | `db/migrations` | This service's stop-gap migrations (move to commons after Core review) |
 | `postman`, `scripts` | Postman collection/QA setup, helper scripts |
 

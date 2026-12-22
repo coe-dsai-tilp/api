@@ -70,6 +70,15 @@ func (h *Handlers) page(r *http.Request, bind string) (web.Page, error) {
 	return h.Pager.Parse(r, bind, max)
 }
 
+// bodyPage is page for a search body.
+func (h *Handlers) bodyPage(r *http.Request, b web.SearchBody, bind string) (web.Page, error) {
+	max, err := settings.Int(r.Context(), h.Pool, "page_size_max", web.HardCeiling)
+	if err != nil {
+		return web.Page{}, err
+	}
+	return h.Pager.ParseBody(b.Limit, b.Cursor, bind, max)
+}
+
 // ---- Orgs ----
 
 type orgJSON struct {

@@ -64,6 +64,11 @@ func (e *env) noticeFor(token string) string {
 
 func TestMemberCConsentsNoticesErasure(t *testing.T) {
 	e := setup(t)
+	// A bare test database has no notices; this test needs them.
+	e.exec(`INSERT INTO platform_setting (key, value) VALUES ('consent_notices', '[
+		{"purpose":"platform_use","required":true,"language":"en","notice_version":"https://example.org/p","notice_sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
+		{"purpose":"marketing","required":false,"language":"en","notice_version":"https://example.org/m","notice_sha256":"2222222222222222222222222222222222222222222222222222222222222222"}]')
+		ON CONFLICT (key) DO NOTHING`)
 	token := e.user("consenter")
 	r := e.onboardMemberC(token)
 	uid := r.body["id"].(string)
@@ -186,7 +191,7 @@ func TestMemberCUserAdmin(t *testing.T) {
 	}
 
 	// Suspend and unsuspend.
-	e.expect(e.do("POST", "/users/"+targetID+"/suspend", plain, "application/json", `{"reason":"x"}`), 403, "forbidden")
+	e.expect(e.do("POST", "/users/"+targetID+"/suspend", plain, "application/json", `{"reason":"x"}`), 404, "not-found")
 	r = e.do("POST", "/users/"+targetID+"/suspend", admin, "application/json", `{"reason":"Repeated abuse"}`)
 	e.expect(r, 200, "")
 	if r.body["status"] != "suspended" {

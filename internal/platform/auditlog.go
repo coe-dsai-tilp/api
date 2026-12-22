@@ -75,23 +75,6 @@ var objectTypes = map[string]bool{
 	"run": true, "upload": true, "question_bank": true, "enrolment": true, "certificate": true, "setting": true,
 }
 
-// eqOrIn reads "value" or {"in": [values]}.
-func eqOrIn(raw json.RawMessage) ([]string, bool) {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return []string{s}, true
-	}
-	var in struct {
-		In []string `json:"in"`
-	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&in) != nil || len(in.In) == 0 || len(in.In) > 100 {
-		return nil, false
-	}
-	return in.In, true
-}
-
 func parseFilter(raw map[string]json.RawMessage) (auditFilter, []web.FieldError) {
 	var f auditFilter
 	var errs []web.FieldError
@@ -107,7 +90,7 @@ func parseFilter(raw map[string]json.RawMessage) (auditFilter, []web.FieldError)
 	for k, v := range raw {
 		switch k {
 		case "actor":
-			ids, ok := eqOrIn(v)
+			ids, ok := web.EqOrIn(v)
 			if !ok {
 				bad(k, `A User id, or {"in": [ids]}.`)
 				continue
@@ -119,7 +102,7 @@ func parseFilter(raw map[string]json.RawMessage) (auditFilter, []web.FieldError)
 			}
 			f.Actor = ids
 		case "action":
-			acts, ok := eqOrIn(v)
+			acts, ok := web.EqOrIn(v)
 			if !ok {
 				bad(k, `An action, or {"in": [actions]}.`)
 				continue

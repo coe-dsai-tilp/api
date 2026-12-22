@@ -346,22 +346,11 @@ func (h *Handlers) ListGrants(w http.ResponseWriter, r *http.Request) error {
 }
 
 type grantFilter struct {
-	User      string  `json:"user"`
-	Role      string  `json:"role"`
-	ScopeType string  `json:"scope_type"`
-	ScopeID   *string `json:"scope_id"`
-	Active    *bool   `json:"active"`
-	ValidFrom *string `json:"valid_from"`
-	ValidTo   *string `json:"valid_to"`
-}
-
-// SearchGrants is POST /role-grants/search (api.md section 5.2).
-func (h *Handlers) SearchGrants(w http.ResponseWriter, r *http.Request) error {
-	var f grantFilter
-	if _, err := web.ReadBody(r, &f, true, web.MediaJSON); err != nil {
-		return err
-	}
-	return h.queryGrants(w, r, f, "POST /role-grants/search")
+	User      string
+	Role      string
+	ScopeType string
+	ScopeID   *string
+	Active    *bool
 }
 
 func (h *Handlers) queryGrants(w http.ResponseWriter, r *http.Request, f grantFilter, bindPrefix string) error {
@@ -370,7 +359,13 @@ func (h *Handlers) queryGrants(w http.ResponseWriter, r *http.Request, f grantFi
 
 	var chain []authz.Scope
 	var resolvedScopeID string
-	if f.ScopeType != "" {
+	if f.ScopeID != nil && f.ScopeType == "" {
+		return web.InvalidField("?scope_type", "Give scope_type with scope_id.")
+	}
+	if f.ScopeType != "" && !slices.Contains([]string{"platform", "org", "course", "run"}, f.ScopeType) {
+		return web.InvalidField("?scope_type", "Must be platform, org, course, or run.")
+	}
+	if f.ScopeType != "" && f.ScopeID != nil {
 		var err error
 		resolvedScopeID, _, _, chain, err = resolveScope(ctx, h.Pool, f.ScopeType, f.ScopeID)
 		if err != nil {
@@ -424,20 +419,6 @@ func (h *Handlers) queryGrants(w http.ResponseWriter, r *http.Request, f grantFi
 		} else {
 			conds = append(conds, "NOT (g.valid_from <= now() AND (g.valid_to IS NULL OR now() < g.valid_to))")
 		}
-	}
-	if f.ValidFrom != nil && *f.ValidFrom != "" {
-		t, err := time.Parse(time.RFC3339, *f.ValidFrom)
-		if err != nil {
-			return web.InvalidField("/valid_from", "Use RFC 3339 timestamp.")
-		}
-		add("g.valid_from >= ?", t)
-	}
-	if f.ValidTo != nil && *f.ValidTo != "" {
-		t, err := time.Parse(time.RFC3339, *f.ValidTo)
-		if err != nil {
-			return web.InvalidField("/valid_to", "Use RFC 3339 timestamp.")
-		}
-		add("g.valid_to <= ?", t)
 	}
 	if len(pg.After) == 2 {
 		at, err := time.Parse(time.RFC3339Nano, pg.After[0])
