@@ -104,7 +104,6 @@ func New(d Deps) http.Handler {
 	route("GET "+v1+"/roles/{name}", auth.SignedIn, roleHandlers.GetRole)
 	route("POST "+v1+"/roles", auth.Onboarded, roleHandlers.CreateRole)
 	route("PUT "+v1+"/roles/{name}", auth.Onboarded, roleHandlers.PutRole)
-
 	// 5.3 Orgs and courses. Public reads.
 	route("GET "+v1+"/orgs", auth.PublicRead, c.ListOrgs)
 	route("GET "+v1+"/orgs/{id}", auth.PublicRead, c.GetOrg)
@@ -113,7 +112,10 @@ func New(d Deps) http.Handler {
 	route("GET "+v1+"/courses/{course}", auth.PublicRead, c.GetCourse)
 	route("GET "+v1+"/courses/{course}/runs", auth.PublicRead, c.ListCourseRuns)
 	route("GET "+v1+"/courses/{course}/runs/{rrr}", auth.PublicRead, c.GetCourseRun)
-
+	route("POST "+v1+"/orgs", auth.Onboarded, c.CreateOrg)
+	route("PATCH "+v1+"/orgs/{id}", auth.Onboarded, c.PatchOrg)
+	route("POST "+v1+"/orgs/{id}/courses", auth.Onboarded, c.CreateCourse)
+	route("PATCH "+v1+"/courses/{course}", auth.Onboarded, c.PatchCourse)
 	// 5.4 Runs.
 	route("GET "+v1+"/runs/{run}", auth.PublicRead, c.GetRun)
 	route("POST "+v1+"/courses/{course}/runs", auth.Onboarded, runHandlers.Create)
