@@ -291,7 +291,7 @@ func (h *Handlers) Build(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		return audit.Write(ctx, tx, audit.Event{Actor: caller.ID, Action: "qb.build", ObjectType: "job", ObjectID: id, OrgID: orgID, Detail: map[string]any{"course_id": c.ID, "upload_id": req.UploadID}})
+		return audit.Write(ctx, tx, audit.Event{Actor: caller.ID, Action: "qb.build", ObjectType: "course", ObjectID: c.ID, OrgID: orgID, Detail: map[string]any{"job": id, "upload_id": req.UploadID}})
 	})
 	if err != nil {
 		return err
