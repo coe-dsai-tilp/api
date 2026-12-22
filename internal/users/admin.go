@@ -67,6 +67,41 @@ func hasAnyRoleGrantPerm(ctx context.Context, q db.Q, userID string) (bool, erro
 	return ok, err
 }
 
+// holdsOrgUserRead reports user.read through an active Org grant, at any Org.
+func holdsOrgUserRead(ctx context.Context, q db.Q, userID string) (bool, error) {
+	var ok bool
+	err := q.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM role_grant g
+			  JOIN role r ON r.id = g.role_id
+			 WHERE g.user_id = $1
+			   AND g.scope_type = 'org'
+			   AND g.valid_from <= now()
+			   AND (g.valid_to IS NULL OR now() < g.valid_to)
+			   AND r.permissions ? 'user.read')`, userID).Scan(&ok)
+	return ok, err
+}
+
+// erasedUser is the answer to anyone who addresses an erased User: 410 to a
+// holder of user.read at an Org (api.md section 2, org_admin), 404 to the rest
+// _(assumed: the permission stands for the role)_. No personal data is sent,
+// so no user.read is audited.
+func (h *Handlers) erasedUser(ctx context.Context, callerID, userID string) error {
+	var erased bool
+	if err := h.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_user WHERE id = $1 AND status = 'erased')`,
+		userID).Scan(&erased); err != nil || !erased {
+		return err
+	}
+	ok, err := holdsOrgUserRead(ctx, h.Pool, callerID)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return web.Problem(web.UserErased, "This user was erased.")
+	}
+	return web.Problem(web.NotFound, "No such user.")
+}
+
 // GetUser is GET /users/{id} (api.md section 5.1). Requires user.read over the
 // User. Audited.
 func (h *Handlers) GetUser(w http.ResponseWriter, r *http.Request) error {
@@ -75,6 +110,9 @@ func (h *Handlers) GetUser(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
 	if !catalogue.IsUUID(id) {
 		return web.Problem(web.NotFound, "No such user.")
+	}
+	if err := h.erasedUser(ctx, caller.User.ID, id); err != nil {
+		return err
 	}
 	ok, err := canReadUser(ctx, h.Pool, caller.User.ID, id)
 	if err != nil {
