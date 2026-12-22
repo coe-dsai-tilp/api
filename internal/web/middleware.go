@@ -141,12 +141,54 @@ type rateWindow struct {
 	count int
 }
 
+// limiter counts calls per key in one-minute windows, in this process only.
+type limiter struct {
+	perMinute int
+	mu        sync.Mutex
+	windows   map[string]rateWindow
+	swept     time.Time
+}
+
+func newLimiter(perMinute int) *limiter {
+	return &limiter{perMinute: perMinute, windows: map[string]rateWindow{}}
+}
+
+// allow counts a call of key. Over the limit, it sets Retry-After on w and
+// returns false.
+func (l *limiter) allow(w http.ResponseWriter, key string) bool {
+	now := time.Now()
+	l.mu.Lock()
+	window := l.windows[key]
+	if window.start.IsZero() || now.Sub(window.start) >= time.Minute {
+		window = rateWindow{start: now}
+	}
+	window.count++
+	l.windows[key] = window
+	// At most once a minute, so a busy minute does not walk the map
+	// on every request.
+	if len(l.windows) > 10000 && now.Sub(l.swept) >= time.Minute {
+		l.swept = now
+		for k, value := range l.windows {
+			if now.Sub(value.start) >= time.Minute {
+				delete(l.windows, k)
+			}
+		}
+	}
+	limited := window.count > l.perMinute
+	retryAfter := int(time.Until(window.start.Add(time.Minute)).Seconds()) + 1
+	l.mu.Unlock()
+	if limited {
+		w.Header().Set("Retry-After", strconv.Itoa(max(retryAfter, 1)))
+	}
+	return !limited
+}
+
+func rateLimited() *Error { return Problem(RateLimited, "Try again after the indicated delay.") }
+
 // CourseSearchRateLimit is a process-local fallback for deployments where the
 // edge rate limit is absent. A non-positive limit disables it.
 func CourseSearchRateLimit(perMinute int) func(http.Handler) http.Handler {
-	var mu sync.Mutex
-	windows := map[string]rateWindow{}
-	var swept time.Time
+	l := newLimiter(perMinute)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if perMinute <= 0 || r.Method != http.MethodPost || r.URL.Path != "/api/v1/courses/search" {
@@ -157,34 +199,24 @@ func CourseSearchRateLimit(perMinute int) func(http.Handler) http.Handler {
 			if key == "" {
 				key = r.RemoteAddr
 			}
-			now := time.Now()
-			mu.Lock()
-			window := windows[key]
-			if window.start.IsZero() || now.Sub(window.start) >= time.Minute {
-				window = rateWindow{start: now}
-			}
-			window.count++
-			windows[key] = window
-			// At most once a minute, so a busy minute does not walk the map
-			// on every request.
-			if len(windows) > 10000 && now.Sub(swept) >= time.Minute {
-				swept = now
-				for k, value := range windows {
-					if now.Sub(value.start) >= time.Minute {
-						delete(windows, k)
-					}
-				}
-			}
-			limited := window.count > perMinute
-			retryAfter := int(time.Until(window.start.Add(time.Minute)).Seconds()) + 1
-			mu.Unlock()
-			if limited {
-				w.Header().Set("Retry-After", strconv.Itoa(max(retryAfter, 1)))
-				WriteProblem(w, r, Problem(RateLimited, "Try again after the indicated delay."))
+			if !l.allow(w, key) {
+				WriteProblem(w, r, rateLimited())
 				return
 			}
 			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+// RateLimitBy is the same fallback for one route, counted per key(r). It goes
+// inside the guard when the key is the caller. A non-positive limit disables it.
+func RateLimitBy(perMinute int, key func(*http.Request) string, next HandlerFunc) HandlerFunc {
+	l := newLimiter(perMinute)
+	return func(w http.ResponseWriter, r *http.Request) error {
+		if perMinute > 0 && !l.allow(w, key(r)) {
+			return rateLimited()
+		}
+		return next(w, r)
 	}
 }
 

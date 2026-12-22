@@ -74,6 +74,7 @@ func run(log *slog.Logger) error {
 			ClientIPHeader:        cfg.ClientIPHeader,
 			CORSOrigins:           cfg.CORSOrigins,
 			CourseSearchRateLimit: cfg.CourseSearchRateLimit,
+			UserSearchRateLimit:   cfg.UserSearchRateLimit,
 			PublicBaseURL:         cfg.PublicBaseURL,
 			UploadStore:           uploadStore,
 			ContentSigner:         content.Signer{Secret: cfg.ContentSecret, BaseURL: cfg.ContentBaseURL},

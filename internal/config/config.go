@@ -30,6 +30,7 @@ type Config struct {
 	ClientIPHeader        string // CLIENT_IP_HEADER, for example CF-Connecting-IP
 	CORSOrigins           []string
 	CourseSearchRateLimit int
+	UserSearchRateLimit   int
 	ProblemBase           string // PROBLEM_BASE
 	PublicBaseURL         string // PUBLIC_BASE_URL, the CDN host for public content
 
@@ -66,6 +67,7 @@ func Load() (Config, []string, error) {
 		ClientIPHeader:        os.Getenv("CLIENT_IP_HEADER"),
 		CORSOrigins:           splitCSV(os.Getenv("CORS_ORIGINS")),
 		CourseSearchRateLimit: 120,
+		UserSearchRateLimit:   30, // assumed
 		ProblemBase:           env("PROBLEM_BASE", "https://commons.example/problems/"),
 		PublicBaseURL:         strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"),
 		S3Endpoint:            env("S3_ENDPOINT", "https://s3.ap-south-1.amazonaws.com"),
@@ -85,6 +87,13 @@ func Load() (Config, []string, error) {
 			return c, nil, errors.New("COURSE_SEARCH_RATE_LIMIT must be an integer from 1 through 100000")
 		}
 		c.CourseSearchRateLimit = n
+	}
+	if s := os.Getenv("USER_SEARCH_RATE_LIMIT"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > 100000 {
+			return c, nil, errors.New("USER_SEARCH_RATE_LIMIT must be an integer from 1 through 100000")
+		}
+		c.UserSearchRateLimit = n
 	}
 	if c.S3Bucket != "" && (c.S3AccessKey == "" || c.S3SecretKey == "") {
 		return c, nil, errors.New("set S3_ACCESS_KEY and S3_SECRET_KEY when S3_UPLOADS_BUCKET is set")

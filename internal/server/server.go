@@ -34,10 +34,12 @@ type Deps struct {
 	ClientIPHeader        string
 	CORSOrigins           []string
 	CourseSearchRateLimit int
-	PublicBaseURL         string
-	UploadStore           uploads.Store
-	ContentSigner         content.Signer
-	Services              service.Credentials
+	// UserSearchRateLimit is the same for POST /users/search, per User.
+	UserSearchRateLimit int
+	PublicBaseURL       string
+	UploadStore         uploads.Store
+	ContentSigner       content.Signer
+	Services            service.Credentials
 }
 
 // New builds the HTTP handler.
@@ -100,7 +102,10 @@ func New(d Deps) http.Handler {
 	act("POST "+v1+"/users/me/consents", auth.PrivacyCall, u.CreateConsent)
 	act("POST "+v1+"/users/me/erasure", auth.PrivacyCall, u.RequestErasure)
 	route("GET "+v1+"/users/{id}", auth.Onboarded, u.GetUser)
-	act("POST "+v1+"/users/search", auth.Onboarded, u.SearchUsers)
+	// Limited per User (M23). The limit is inside the guard, which knows the
+	// caller, and outside idempotency, so replays count and a 429 is not stored.
+	mux.Handle("POST "+v1+"/users/search", a.Guard(auth.Onboarded, web.RateLimitBy(d.UserSearchRateLimit,
+		func(r *http.Request) string { return auth.Caller(r.Context()).User.ID }, idem.Wrap(u.SearchUsers))))
 	shared("POST "+v1+"/users/lookup", []string{service.Forum}, u.LookupNames, u.LookupUsers)
 	act("POST "+v1+"/users/{id}/suspend", auth.Onboarded, u.SuspendUser)
 	act("POST "+v1+"/users/{id}/unsuspend", auth.Onboarded, u.UnsuspendUser)

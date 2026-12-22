@@ -188,6 +188,7 @@ Reading is decided by the flow-3 decision table in `internal/access`
 | `CLIENT_IP_HEADER` | Header trusted for the client IP | — |
 | `CORS_ORIGINS` | Comma-separated browser origins allowed by the API; security headers are always sent | none |
 | `COURSE_SEARCH_RATE_LIMIT` | Fallback course-search requests per minute per client IP. Behind a proxy, set `CLIENT_IP_HEADER`, or all users share one count | `120` |
+| `USER_SEARCH_RATE_LIMIT` | Fallback `POST /users/search` requests per minute per signed-in User, counted in each process | `30` _(assumed)_ |
 | `SERVICE_TOKENS` | Internal service credentials, `name=token` pairs | — |
 | `S3_ENDPOINT`, `S3_REGION` | Upload store endpoint/region | `https://s3.ap-south-1.amazonaws.com`, `ap-south-1` |
 | `S3_UPLOADS_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | Upload store bucket (access key/secret required when set) | unset = uploads disabled |
