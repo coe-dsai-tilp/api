@@ -228,7 +228,7 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 			var roleID string
 			if err := tx.QueryRow(ctx, `SELECT id FROM role WHERE name = $1`, roleName).Scan(&roleID); err != nil {
 				if db.NotFound(err) {
-					return web.InvalidField("/roles", "Unknown role: "+roleName)
+					return web.InvalidField("/roles", "Unknown role: %s", roleName)
 				}
 				return err
 			}
