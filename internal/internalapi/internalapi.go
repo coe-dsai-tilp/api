@@ -265,11 +265,7 @@ func (h *Handlers) GatedAuth(w http.ResponseWriter, r *http.Request) error {
 	if pr := d.Problem(); pr != nil {
 		return pr
 	}
-	prefix := rv.S3Prefix
-	if prefix == "" {
-		prefix = "runs/" + ru.ID + "/" + strconv.Itoa(rev) + "/"
-	}
-	w.Header().Set(S3KeyHeader, strings.TrimSuffix(prefix, "/")+"/"+p)
+	w.Header().Set(S3KeyHeader, catalogue.RevisionPrefix(ru.ID, rev, rv.S3Prefix)+p)
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	return nil

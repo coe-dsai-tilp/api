@@ -367,6 +367,17 @@ func (h *Handlers) appendSchedule(w http.ResponseWriter, r *http.Request, run *c
 		}
 		schedule, _ := json.Marshal(merged)
 		obj["schedule"] = schedule
+		// The new revision uses the same files. Say so where the copied one
+		// left it to its rev_no, which is about to change.
+		var prefix string
+		if p := obj["s3_prefix"]; len(p) > 0 {
+			if err := json.Unmarshal(p, &prefix); err != nil {
+				return err
+			}
+		}
+		if prefix == "" {
+			obj["s3_prefix"], _ = json.Marshal(catalogue.RevisionPrefix(run.ID, current, ""))
+		}
 		revNo = len(all) + 1
 		now, _ := json.Marshal(ist.Of(ist.Now()))
 		by, _ := json.Marshal(catalogue.UserRef{ID: userID})

@@ -7,7 +7,6 @@ package content
 import (
 	"net/http"
 	"path"
-	"strconv"
 	"strings"
 	"time"
 
@@ -82,20 +81,19 @@ func cache(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// publicURL is the stable CDN address of a public file:
-// public/runs/<run_id>/<rev_no>/<path> under the CDN host.
-func (h *Handlers) publicURL(ru *catalogue.Run, rev int, p string) string {
-	return strings.TrimRight(h.PublicBaseURL, "/") + "/public/runs/" + ru.ID + "/" + strconv.Itoa(rev) + "/" + strings.TrimLeft(p, "/")
+// publicURL is the stable CDN address of a public file of the revision.
+func (h *Handlers) publicURL(ru *catalogue.Run, rv *access.Revision, p string) string {
+	return strings.TrimRight(h.PublicBaseURL, "/") + "/" + catalogue.PublicPrefix(ru.ID, rv.RevNo, rv.S3Prefix) + strings.TrimLeft(p, "/")
 }
 
 func strPtr(s string) *string { return &s }
 
 // readInfo builds the read member for the outline. A gated item links to
 // the API item URL; the start URL is made only on an item read.
-func (h *Handlers) readInfo(d access.Decision, ru *catalogue.Run, rev int, it *access.Item) ReadInfo {
+func (h *Handlers) readInfo(d access.Decision, ru *catalogue.Run, rv *access.Revision, it *access.Item) ReadInfo {
 	switch d.Via {
 	case access.Public:
-		return ReadInfo{Allowed: true, Via: "public", Href: strPtr(h.publicURL(ru, rev, it.Path))}
+		return ReadInfo{Allowed: true, Via: "public", Href: strPtr(h.publicURL(ru, rv, it.Path))}
 	case access.Gated:
 		return ReadInfo{Allowed: true, Via: "gated", Href: strPtr("/api/v1/runs/" + ru.Short() + "/items/" + it.ItemID)}
 	}
@@ -141,7 +139,7 @@ func (h *Handlers) Outline(w http.ResponseWriter, r *http.Request) error {
 				ItemID: it.ItemID, Title: it.Title, Kind: it.Kind, Path: it.Path,
 				Flags:    outlineFlags{Teaser: it.Flags.Teaser, Preview: it.Flags.Preview},
 				StartsAt: ist.OfPtr(it.StartsAt), EndsAt: ist.OfPtr(it.EndsAt),
-				Read: h.readInfo(d, ru, rv.RevNo, it),
+				Read: h.readInfo(d, ru, rv, it),
 			}
 			if c.Staff {
 				hidden := it.Flags.Hidden
@@ -183,7 +181,7 @@ func (h *Handlers) Item(w http.ResponseWriter, r *http.Request) error {
 	if d.Via == access.Public {
 		cache(w, r)
 		return web.WriteJSON(w, http.StatusOK, itemRead{ItemID: it.ItemID,
-			Read: ReadInfo{Allowed: true, Via: "public", Href: strPtr(h.publicURL(ru, rv.RevNo, it.Path))}})
+			Read: ReadInfo{Allowed: true, Via: "public", Href: strPtr(h.publicURL(ru, rv, it.Path))}})
 	}
 	href, exp := h.Signer.StartURL(Start{User: callerID(r), Run: ru.ID, RevNo: rv.RevNo, ItemID: it.ItemID}, time.Now())
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -235,7 +233,7 @@ func (h *Handlers) File(w http.ResponseWriter, r *http.Request) error {
 	var url string
 	var exp time.Time
 	if d.Via == access.Public {
-		url, exp = h.publicURL(ru, rv.RevNo, full), time.Now().Add(24*time.Hour)
+		url, exp = h.publicURL(ru, rv, full), time.Now().Add(24*time.Hour)
 		cache(w, r)
 	} else {
 		url, exp = h.Signer.StartURL(Start{User: callerID(r), Run: ru.ID, RevNo: rv.RevNo, ItemID: it.ItemID, Path: full}, time.Now())

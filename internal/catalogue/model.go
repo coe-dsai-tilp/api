@@ -66,6 +66,7 @@ type Run struct {
 	Capacity         *int
 	AccessMode       string
 	AccessAudience   *string
+	S3Prefix         string // s3_prefix of the current revision; "" if it has none
 	CurrentRev       *int
 	CertificateRules json.RawMessage
 	Meta             map[string]any
@@ -78,6 +79,22 @@ type Run struct {
 // Short is the Run's short form, ccc-rrr.
 func (r *Run) Short() string { return r.CourseCode + "-" + r.Code }
 
+// RevisionPrefix is where a revision's files are: its s3_prefix, or the
+// layout of data-model.md where it has none.
+func RevisionPrefix(runID string, rev int, s3Prefix string) string {
+	if s3Prefix == "" {
+		return "runs/" + runID + "/" + strconv.Itoa(rev) + "/"
+	}
+	return strings.TrimSuffix(s3Prefix, "/") + "/"
+}
+
+// PublicPrefix is where the public copy of those files is. It follows the
+// files, not rev_no, so a schedule revision, which keeps the s3_prefix of the
+// one it copies, also keeps its public copy _(assumed)_.
+func PublicPrefix(runID string, rev int, s3Prefix string) string {
+	return "public/" + RevisionPrefix(runID, rev, s3Prefix)
+}
+
 // Chain is the Run's scope chain for permission checks.
 func (r *Run) Chain() []authz.Scope { return authz.RunChain(r.ID, r.CourseID, r.OrgID) }
 
@@ -85,7 +102,8 @@ const runSelect = `
 	SELECT ru.id, ru.code, c.id, c.code, c.slug, c.title, o.id, o.name, ru.name, ru.status,
 	       ru.starts_at, ru.ends_at, ru.enrol_opens_at, ru.enrol_closes_at, ru.capacity,
 	       ru.access_mode, ru.access_audience, ru.current_rev, ru.certificate_rules, ru.meta,
-	       ru.approved_by::text, ru.approved_at, ru.created_at, ru.updated_at
+	       ru.approved_by::text, ru.approved_at, ru.created_at, ru.updated_at,
+	       coalesce(ru.revisions -> (ru.current_rev - 1) ->> 's3_prefix', '')
 	  FROM run ru
 	  JOIN course c ON c.id = ru.course_id
 	  JOIN org o ON o.id = ru.org_id`
@@ -96,7 +114,8 @@ func scanRun(row pgx.Row) (*Run, error) {
 	err := row.Scan(&r.ID, &r.Code, &r.CourseID, &r.CourseCode, &r.CourseSlug, &r.CourseTitle,
 		&r.OrgID, &r.OrgName, &r.Name, &r.Status, &r.StartsAt, &r.EndsAt, &r.EnrolOpensAt,
 		&r.EnrolClosesAt, &r.Capacity, &r.AccessMode, &r.AccessAudience, &r.CurrentRev,
-		&r.CertificateRules, &meta, &r.ApprovedBy, &r.ApprovedAt, &r.CreatedAt, &r.UpdatedAt)
+		&r.CertificateRules, &meta, &r.ApprovedBy, &r.ApprovedAt, &r.CreatedAt, &r.UpdatedAt,
+		&r.S3Prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +288,7 @@ func (rd Renderer) RenderRun(r *Run, v View) RunJSON {
 	if rd.PublicBaseURL != "" && r.CurrentRev != nil && isPublicStatus(r.Status) &&
 		(r.AccessMode == "open" || r.AccessMode == "preview") &&
 		r.AccessAudience != nil && *r.AccessAudience == "all" {
-		s := rd.PublicBaseURL + "/public/runs/" + r.ID + "/" + strconv.Itoa(*r.CurrentRev) + "/"
+		s := rd.PublicBaseURL + "/" + PublicPrefix(r.ID, *r.CurrentRev, r.S3Prefix)
 		out.PublicBase = &s
 	}
 	if v.Summary {
