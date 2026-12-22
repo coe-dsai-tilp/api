@@ -54,7 +54,7 @@ merge; `master` is a separate history and is not included here.
 | 6 | POST | `/api/v1/users/me/consents` * | SignedIn | Grant/withdraw consents (`CreateConsent`) |
 | 7 | POST | `/api/v1/users/me/erasure` * | PrivacyCall | Request account erasure; recent sign-in required, starts `user.erasure` job (`RequestErasure`) |
 | 8 | GET | `/api/v1/users/{id}` | Onboarded | Get a user (`GetUser`) |
-| 9 | POST | `/api/v1/users/search` * | Onboarded | Search users (`SearchUsers`) |
+| 9 | POST | `/api/v1/users/search` * | Onboarded | Search users, rate limited per User (`SearchUsers`) |
 | 10 | POST | `/api/v1/users/lookup` * | Onboarded, or the forum service token (display names only) | Look up users (`LookupUsers`) |
 | 11 | POST | `/api/v1/users/{id}/suspend` * | Onboarded | Suspend a user (`SuspendUser`) |
 | 12 | POST | `/api/v1/users/{id}/unsuspend` * | Onboarded | Unsuspend a user (`UnsuspendUser`) |
@@ -247,8 +247,10 @@ go vet ./...
 go test -count=1 ./...
 ```
 
-Latest validation used a temporary PostgreSQL 16 database: `go test -count=1 ./...`
-and `go vet ./...` passed. The temporary database was removed afterward.
+The integration tests skip without `TEST_DATABASE_URL`, and `go test` still
+reports success. Latest validation, 2026-12-23: `go build`, `go vet`, `gofmt`
+and `go test -count=1 ./...` passed on PostgreSQL 18.7, on a seeded and an
+unseeded database. An existing database needs `go run ./cmd/migrate up`.
 
 ## Newman
 
@@ -265,9 +267,12 @@ not a passing result.
 
 ## Not in this service
 
-Job workers (revision builds, question-bank builds, certificate issue, erasure) are separate
-services; this API only writes the queued `job` rows. Guardian messages for minors (email
-path) are not designed yet.
+Job workers (revision builds, question-bank builds, repository creation and access sync,
+certificate issue, erasure) are separate services; this API only writes the queued `job`
+rows. No worker exists yet. Guardian messages for minors are not built: the email path is
+not designed, and a Job kind for them is proposed in
+[docs/proposals](docs/proposals/m18-guardian-notify.md). The other proposals there cover
+`user.login` and the search limits.
 
 ## License
 
