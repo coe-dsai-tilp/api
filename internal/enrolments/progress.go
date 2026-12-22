@@ -181,23 +181,20 @@ func (h *Handlers) ProgressPut(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		decision, err := access.ResolveItem(ctx, tx, caller.ID, run, itemID)
+		decision, item, err := access.CanReadItem(ctx, tx, caller.ID, run, itemID)
 		if err != nil {
 			return err
 		}
 		// Hidden items take no progress, even from a Run writer whom
-		// ResolveItem would otherwise allow.
-		if decision.Item.Hidden || hiddenItem(rev.Manifest, itemID) {
+		// the decision table would otherwise allow.
+		if (item != nil && item.Flags.Hidden) || hiddenItem(rev.Manifest, itemID) {
 			return web.Problem(web.NotFound, "No such item.")
 		}
-		if !decision.Allowed {
-			if decision.Reason == "not-found" {
-				return web.Problem(web.NotFound, "No such item.")
-			}
-			if decision.Reason == "not-yet-available" && decision.AvailableFrom != nil {
-				return web.Problem(web.NotYetAvailable, "This item is not available yet.").With("available_from", ist.Format(*decision.AvailableFrom))
-			}
-			return web.Problem(web.Forbidden, "This item is not readable by this learner.")
+		if !decision.Found {
+			return web.Problem(web.NotFound, "No such item.")
+		}
+		if !decision.Allowed() {
+			return decision.Problem()
 		}
 		var existing string
 		err = tx.QueryRow(ctx, `SELECT state FROM progress WHERE enrolment_id=$1 AND item_id=$2 FOR UPDATE`, e.ID, itemID).Scan(&existing)

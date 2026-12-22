@@ -86,6 +86,37 @@ func (p *Pager) Parse(r *http.Request, bind string, maxLimit int) (Page, error) 
 	return pg, nil
 }
 
+// ParseBody is Parse for a search body, where limit and cursor are members
+// of the JSON body rather than query parameters (api.md section 1, Search).
+func (p *Pager) ParseBody(limit *int, cursor *string, bind string, maxLimit int) (Page, error) {
+	if maxLimit <= 0 || maxLimit > HardCeiling {
+		maxLimit = HardCeiling
+	}
+	pg := Page{Limit: min(DefaultLimit, maxLimit), bind: bind}
+	if limit != nil {
+		if *limit < 1 {
+			return pg, InvalidField("/limit", "limit must be a whole number of 1 or more.")
+		}
+		if *limit > maxLimit {
+			return pg, InvalidField("/limit", "limit must be at most %d.", maxLimit).With("max_limit", maxLimit)
+		}
+		pg.Limit = *limit
+	}
+	if cursor != nil && *cursor != "" {
+		k, err := p.decode(*cursor, bind)
+		if err != nil {
+			if e, ok := err.(*Error); ok {
+				if errs, ok := e.Extra["errors"].([]FieldError); ok && len(errs) == 1 {
+					errs[0].Pointer = "/cursor"
+				}
+			}
+			return pg, err
+		}
+		pg.After = k
+	}
+	return pg, nil
+}
+
 func (p *Pager) sign(payload []byte) []byte {
 	m := hmac.New(sha256.New, p.Secret)
 	m.Write(payload)

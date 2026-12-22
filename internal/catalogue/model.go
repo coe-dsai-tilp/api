@@ -317,3 +317,77 @@ func ViewFor(ctx context.Context, q db.Q, userID string, r *Run) (View, error) {
 	}
 	return View{Staff: staff, Writer: writer}, nil
 }
+
+// Course is a course row, for other packages.
+type Course struct {
+	ID      string
+	OrgID   string
+	OrgName string
+	Code    string
+	Slug    string
+	Title   string
+}
+
+// Ref is the Course's reference object.
+func (c *Course) Ref() CourseRef {
+	return CourseRef{ID: c.ID, Short: c.Slug, Code: c.Code, Title: c.Title}
+}
+
+// Chain is the Course's scope chain.
+func (c *Course) Chain() []authz.Scope { return authz.CourseChain(c.ID, c.OrgID) }
+
+// FindCourse resolves a {course} path value, a UUID or a slug, without a
+// visibility check. pgx.ErrNoRows if there is none. forUpdate locks the
+// Course row, which serialises Run code allocation inside it.
+func FindCourse(ctx context.Context, q db.Q, ref string, forUpdate bool) (*Course, error) {
+	col := "c.slug"
+	if IsUUID(ref) {
+		col = "c.id"
+	}
+	lock := ""
+	if forUpdate {
+		lock = " FOR UPDATE OF c"
+	}
+	var c Course
+	err := q.QueryRow(ctx, `
+		SELECT c.id, c.org_id, o.name, c.code, c.slug, c.title
+		  FROM course c JOIN org o ON o.id = c.org_id
+		 WHERE `+col+` = $1`+lock, ref).Scan(&c.ID, &c.OrgID, &c.OrgName, &c.Code, &c.Slug, &c.Title)
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// CourseVisible applies the Course visibility rule of GET /courses/{course}:
+// a Run in a public status, or course.update on the Course.
+func CourseVisible(ctx context.Context, q db.Q, userID string, c *Course) (bool, error) {
+	var visible bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run WHERE course_id = $1 AND status = ANY($2))`,
+		c.ID, PublicStatuses).Scan(&visible); err != nil {
+		return false, err
+	}
+	if visible {
+		return true, nil
+	}
+	return authz.Allowed(ctx, q, userID, "course.update", c.Chain())
+}
+
+// IsCurrentStatus reports scheduled, enrolling or running.
+func IsCurrentStatus(s string) bool {
+	for _, c := range CurrentStatuses {
+		if c == s {
+			return true
+		}
+	}
+	return false
+}
+
+// RunSelect and ScanRun let other packages read Runs with the same columns.
+const RunSelect = runSelect
+
+// ScanRun reads one row of RunSelect.
+func ScanRun(row pgx.Row) (*Run, error) { return scanRun(row) }
+
+// ScanRuns reads all rows of RunSelect.
+func ScanRuns(rows pgx.Rows) ([]*Run, error) { return scanRuns(rows) }

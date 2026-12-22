@@ -328,7 +328,7 @@ func (h *Handlers) IdentityCorrection(w http.ResponseWriter, r *http.Request) er
 	if !ok {
 		return web.Problem(web.NotFound, "No such user.")
 	}
-	if err := reauth.Check(ctx); err != nil {
+	if err := reauth.Check(r, reauth.Default); err != nil {
 		return err
 	}
 

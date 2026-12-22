@@ -13,8 +13,10 @@ import (
 
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/config"
+	"github.com/coe-dsai-tilp/api/internal/content"
 	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/server"
+	"github.com/coe-dsai-tilp/api/internal/service"
 	"github.com/coe-dsai-tilp/api/internal/uploads"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
@@ -48,6 +50,11 @@ func run(log *slog.Logger) error {
 	}
 	defer pool.Close()
 
+	services, err := service.Parse(cfg.ServiceTokens)
+	if err != nil {
+		return err
+	}
+
 	verifier := auth.Multi{Dev: cfg.DevAuth}
 	if cfg.OIDCIssuer != "" {
 		verifier.OIDC = &auth.OIDC{Issuer: cfg.OIDCIssuer, Audience: cfg.OIDCAudience, JWKSURL: cfg.OIDCJWKSURL}
@@ -60,16 +67,15 @@ func run(log *slog.Logger) error {
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: server.New(server.Deps{
-			Pool:                  pool,
-			Verifier:              verifier,
-			Pager:                 web.NewPager(cfg.CursorSecret),
-			Log:                   log,
-			ClientIPHeader:        cfg.ClientIPHeader,
-			PublicBaseURL:         cfg.PublicBaseURL,
-			UploadStore:           uploadStore,
-			ContentHost:           cfg.ContentHost,
-			ContentTokenSecret:    cfg.ContentTokenSecret,
-			InternalServiceTokens: cfg.InternalServiceTokens,
+			Pool:           pool,
+			Verifier:       verifier,
+			Pager:          web.NewPager(cfg.CursorSecret),
+			Log:            log,
+			ClientIPHeader: cfg.ClientIPHeader,
+			PublicBaseURL:  cfg.PublicBaseURL,
+			UploadStore:    uploadStore,
+			ContentSigner:  content.Signer{Secret: cfg.ContentSecret, BaseURL: cfg.ContentBaseURL},
+			Services:       services,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

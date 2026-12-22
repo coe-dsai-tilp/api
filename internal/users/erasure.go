@@ -36,11 +36,11 @@ func (h *Handlers) RequestErasure(w http.ResponseWriter, r *http.Request) error 
 			Message: "Must be true to request account erasure.",
 		})
 	}
-	if err := reauth.Check(ctx); err != nil {
+	if err := reauth.Check(r, reauth.Default); err != nil {
 		return err
 	}
 
-	var job *jobs.Job
+	var jobID string
 	err := db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
 		cur, err := identity.ForUpdate(ctx, tx, caller.User.ID)
 		if err != nil {
@@ -55,8 +55,10 @@ func (h *Handlers) RequestErasure(w http.ResponseWriter, r *http.Request) error 
 			 WHERE id = $1`, cur.ID); err != nil {
 			return err
 		}
-		job, err = jobs.Insert(ctx, tx, "user.erasure", "", "", cur.ID, map[string]any{
-			"user_id": cur.ID,
+		jobID, err = jobs.Insert(ctx, tx, jobs.New{
+			Kind:      jobs.UserErasure,
+			CreatedBy: cur.ID,
+			Params:    map[string]any{"user_id": cur.ID},
 		})
 		if err != nil {
 			return err
@@ -66,9 +68,13 @@ func (h *Handlers) RequestErasure(w http.ResponseWriter, r *http.Request) error 
 			Action:     "user.erasure_request",
 			ObjectType: "user",
 			ObjectID:   cur.ID,
-			Detail:     map[string]any{"job_id": job.ID},
+			Detail:     map[string]any{"job_id": jobID},
 		})
 	})
+	if err != nil {
+		return err
+	}
+	job, err := jobs.Get(ctx, h.Pool, jobID)
 	if err != nil {
 		return err
 	}

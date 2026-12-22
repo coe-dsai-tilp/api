@@ -1,30 +1,38 @@
-// Package reauth checks the recent-authentication rule (api.md section 5.1).
+// Package reauth enforces a recent sign-in (commons docs/api.md section 5.1,
+// POST /users/me/erasure; section 1, Unbounded queries). The rule is
+// checked in the API against the token's auth_time claim from the broker
+// _(decided in review)_.
 package reauth
 
 import (
-	"context"
+	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
-const MaxAge = 300 * time.Second
+// Default is the window for erasure and identity correction: 300 seconds
+// _(assumed)_.
+const Default = 300 * time.Second
 
-// Check returns reauthentication-required when the token has no auth_time or
-// the last sign-in is older than five minutes.
-func Check(ctx context.Context) error {
-	p := auth.Caller(ctx)
-	if p == nil || p.Claims == nil || p.Claims.AuthTime.IsZero() {
-		return required()
-	}
-	now := time.Now()
-	if p.Claims.AuthTime.After(now.Add(time.Minute)) || now.Sub(p.Claims.AuthTime) > MaxAge {
-		return required()
-	}
-	return nil
+// Check returns 401 reauthentication-required unless the caller signed in
+// within maxAge. A token without auth_time counts as too old. The
+// WWW-Authenticate header follows RFC 9470, so the client can send the
+// user back to the issuer with max_age and retry.
+func Check(r *http.Request, maxAge time.Duration) error {
+	return CheckAt(r, maxAge, time.Now())
 }
 
-func required() error {
-	return web.Problem(web.ReauthenticationNeeded, "Sign in again to continue.").Header("WWW-Authenticate", `Bearer error="insufficient_user_authentication", max_age=300`)
+// CheckAt is Check at a given time. For tests.
+func CheckAt(r *http.Request, maxAge time.Duration, now time.Time) error {
+	c := auth.Caller(r.Context())
+	if c != nil && c.Claims != nil && !c.Claims.AuthTime.IsZero() && now.Sub(c.Claims.AuthTime) <= maxAge {
+		return nil
+	}
+	secs := strconv.Itoa(int(maxAge / time.Second))
+	return web.Problem(web.ReauthenticationNeeded, "Sign in again, then retry within "+secs+" seconds.").
+		Header("WWW-Authenticate", `Bearer error="insufficient_user_authentication", max_age=`+secs).
+		With("max_age", int(maxAge/time.Second))
 }

@@ -264,7 +264,7 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO job(kind,status,created_by,run_id,upload_id,params) VALUES ('revision.build','queued',$1,$2,$3,$4) RETURNING id`, caller.ID, run.ID, uploadID, raw).Scan(&id); err != nil {
 			return err
 		}
-		job, err = jobs.Load(ctx, tx, id)
+		job, err = jobs.Get(ctx, tx, id)
 		if err != nil {
 			return err
 		}

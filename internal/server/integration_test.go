@@ -24,9 +24,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/coe-dsai-tilp/api/internal/auth"
+	"github.com/coe-dsai-tilp/api/internal/content"
 	"github.com/coe-dsai-tilp/api/internal/db"
+	"github.com/coe-dsai-tilp/api/internal/service"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
+
+// Credentials of the test server.
+const (
+	forumToken   = "forum-test-token-0123456789abcdef0123"
+	contentToken = "content-test-token-0123456789abcdef01"
+)
+
+var testSigner = content.Signer{Secret: []byte("content-test-secret-0123456789abcdef"), BaseURL: "https://content.test"}
 
 type env struct {
 	t    *testing.T
@@ -49,6 +59,9 @@ func setup(t *testing.T) *env {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := httptest.NewServer(New(Deps{
 		Pool: pool, Verifier: auth.Multi{Dev: true}, Pager: web.NewPager([]byte("test-secret")), Log: log,
+		PublicBaseURL: "https://cdn.test",
+		ContentSigner: testSigner,
+		Services:      service.Credentials{service.Forum: forumToken, service.Content: contentToken},
 	}))
 	t.Cleanup(srv.Close)
 	b := make([]byte, 4)

@@ -38,15 +38,12 @@ var (
 	UserSuspended          = Kind{"user-suspended", 403, "The account is suspended"}
 	IdentityLocked         = Kind{"identity-locked", 409, "Identity fields are locked"}
 	InvalidTransition      = Kind{"invalid-transition", 409, "The resource is not in a state that allows this action"}
-	NotYetAvailable        = Kind{"not-yet-available", 403, "The item is not yet available"}
 	UploadTooLarge         = Kind{"upload-too-large", 413, "The upload is too large"}
 	DigestMismatch         = Kind{"digest-mismatch", 422, "The part digest does not match"}
 	UploadClosed           = Kind{"upload-closed", 409, "The upload is closed"}
 	UploadIncomplete       = Kind{"upload-incomplete", 409, "The upload is incomplete"}
 	UploadUnusable         = Kind{"upload-unusable", 409, "The upload cannot be used"}
 	ItemIDsInUse           = Kind{"item-ids-in-use", 409, "Revision drops item ids that are in use"}
-	EnrolmentRequired      = Kind{"enrolment-required", 403, "An active learner enrolment is required"}
-	SignInRequired         = Kind{"sign-in-required", 401, "Sign in is required"}
 	EnrolmentClosed        = Kind{"enrolment-closed", 409, "Enrolment is closed"}
 	RunFull                = Kind{"run-full", 409, "The run is full"}
 	AlreadyEnrolled        = Kind{"already-enrolled", 409, "Already enrolled"}
@@ -55,6 +52,9 @@ var (
 	IdempotencyKeyReuse    = Kind{"idempotency-key-reuse", 422, "The Idempotency-Key was used with a different request"}
 	IdempotencyInProgress  = Kind{"idempotency-in-progress", 409, "A request with this Idempotency-Key is still running"}
 	ReauthenticationNeeded = Kind{"reauthentication-required", 401, "A recent sign-in is required"}
+	EnrolmentRequired      = Kind{"enrolment-required", 403, "Enrolment is required"}
+	SignInRequired         = Kind{"sign-in-required", 401, "Sign in to read this"}
+	NotYetAvailable        = Kind{"not-yet-available", 403, "Not yet available"}
 	Internal               = Kind{"internal", 500, "Internal error"}
 )
 

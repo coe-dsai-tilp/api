@@ -5,7 +5,6 @@ package config
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -27,59 +26,56 @@ type Config struct {
 
 	CursorSecret []byte // CURSOR_SECRET; random per start if unset
 
-	ClientIPHeader        string            // CLIENT_IP_HEADER, for example CF-Connecting-IP
-	ProblemBase           string            // PROBLEM_BASE
-	PublicBaseURL         string            // PUBLIC_BASE_URL, the CDN host for public content
-	S3Endpoint            string            // S3_ENDPOINT, MinIO or S3 endpoint
-	S3Region              string            // S3_REGION
-	S3Bucket              string            // S3_UPLOADS_BUCKET
-	S3AccessKey           string            // S3_ACCESS_KEY
-	S3SecretKey           string            // S3_SECRET_KEY
-	ContentHost           string            // CONTENT_HOST, gated content origin
-	ContentTokenSecret    []byte            // CONTENT_TOKEN_SECRET
-	InternalServiceTokens map[string]string // INTERNAL_SERVICE_TOKENS: JSON {"forum":"...","content-host":"..."}
+	ClientIPHeader string // CLIENT_IP_HEADER, for example CF-Connecting-IP
+	ProblemBase    string // PROBLEM_BASE
+	PublicBaseURL  string // PUBLIC_BASE_URL, the CDN host for public content
+
+	// S3 upload store (sahil uploads endpoints; kept from the sahil side
+	// of the merge, as feature config had no upload-store fields).
+	S3Endpoint  string // S3_ENDPOINT, MinIO or S3 endpoint
+	S3Region    string // S3_REGION
+	S3Bucket    string // S3_UPLOADS_BUCKET
+	S3AccessKey string // S3_ACCESS_KEY
+	S3SecretKey string // S3_SECRET_KEY
+
+	// ContentBaseURL is the content host for gated items (api.md flow 3),
+	// and ContentSecret signs its start tokens. The content host's proxy
+	// checks them with the same secret.
+	ContentBaseURL string // CONTENT_BASE_URL
+	ContentSecret  []byte // CONTENT_TOKEN_SECRET; random per start if unset
+
+	// ServiceTokens holds one credential per calling service
+	// (api-internal.md section 2): name=token pairs, comma separated.
+	ServiceTokens string // SERVICE_TOKENS
 }
 
 // Load reads and checks the configuration. Warnings are for the log.
 func Load() (Config, []string, error) {
 	var warn []string
 	c := Config{
-		Addr:               env("LISTEN_ADDR", ":8080"),
-		DatabaseURL:        os.Getenv("DATABASE_URL"),
-		OIDCIssuer:         os.Getenv("OIDC_ISSUER"),
-		OIDCAudience:       os.Getenv("OIDC_AUDIENCE"),
-		OIDCJWKSURL:        os.Getenv("OIDC_JWKS_URL"),
-		DevAuth:            os.Getenv("DEV_AUTH") == "1",
-		Env:                env("APP_ENV", "development"),
-		ClientIPHeader:     os.Getenv("CLIENT_IP_HEADER"),
-		ProblemBase:        env("PROBLEM_BASE", "https://commons.example/problems/"),
-		PublicBaseURL:      strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"),
-		S3Endpoint:         env("S3_ENDPOINT", "https://s3.ap-south-1.amazonaws.com"),
-		S3Region:           env("S3_REGION", "ap-south-1"),
-		S3Bucket:           os.Getenv("S3_UPLOADS_BUCKET"),
-		S3AccessKey:        os.Getenv("S3_ACCESS_KEY"),
-		S3SecretKey:        os.Getenv("S3_SECRET_KEY"),
-		ContentHost:        strings.TrimRight(os.Getenv("CONTENT_HOST"), "/"),
-		ContentTokenSecret: []byte(os.Getenv("CONTENT_TOKEN_SECRET")),
-	}
-	if raw := os.Getenv("INTERNAL_SERVICE_TOKENS"); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &c.InternalServiceTokens); err != nil || len(c.InternalServiceTokens) == 0 {
-			return c, nil, errors.New("INTERNAL_SERVICE_TOKENS must be a JSON object mapping service names to bearer tokens")
-		}
-		for name, token := range c.InternalServiceTokens {
-			if name == "" || token == "" {
-				return c, nil, errors.New("INTERNAL_SERVICE_TOKENS entries need a service name and non-empty token")
-			}
-		}
+		Addr:           env("LISTEN_ADDR", ":8080"),
+		DatabaseURL:    os.Getenv("DATABASE_URL"),
+		OIDCIssuer:     os.Getenv("OIDC_ISSUER"),
+		OIDCAudience:   os.Getenv("OIDC_AUDIENCE"),
+		OIDCJWKSURL:    os.Getenv("OIDC_JWKS_URL"),
+		DevAuth:        os.Getenv("DEV_AUTH") == "1",
+		Env:            env("APP_ENV", "development"),
+		ClientIPHeader: os.Getenv("CLIENT_IP_HEADER"),
+		ProblemBase:    env("PROBLEM_BASE", "https://commons.example/problems/"),
+		PublicBaseURL:  strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"),
+		S3Endpoint:     env("S3_ENDPOINT", "https://s3.ap-south-1.amazonaws.com"),
+		S3Region:       env("S3_REGION", "ap-south-1"),
+		S3Bucket:       os.Getenv("S3_UPLOADS_BUCKET"),
+		S3AccessKey:    os.Getenv("S3_ACCESS_KEY"),
+		S3SecretKey:    os.Getenv("S3_SECRET_KEY"),
+		ContentBaseURL: strings.TrimRight(os.Getenv("CONTENT_BASE_URL"), "/"),
+		ServiceTokens:  os.Getenv("SERVICE_TOKENS"),
 	}
 	if c.DatabaseURL == "" {
 		return c, nil, errors.New("DATABASE_URL is not set")
 	}
 	if c.S3Bucket != "" && (c.S3AccessKey == "" || c.S3SecretKey == "") {
 		return c, nil, errors.New("set S3_ACCESS_KEY and S3_SECRET_KEY when S3_UPLOADS_BUCKET is set")
-	}
-	if c.ContentHost != "" && len(c.ContentTokenSecret) < 32 {
-		return c, nil, errors.New("CONTENT_TOKEN_SECRET must be at least 32 bytes when CONTENT_HOST is set")
 	}
 
 	oidcSet := c.OIDCIssuer != "" || c.OIDCAudience != "" || c.OIDCJWKSURL != ""
@@ -105,6 +101,23 @@ func Load() (Config, []string, error) {
 		c.CursorSecret = make([]byte, 32)
 		_, _ = rand.Read(c.CursorSecret)
 		warn = append(warn, "CURSOR_SECRET is not set: cursors stop working at restart, and differ between instances.")
+	}
+	if s := os.Getenv("CONTENT_TOKEN_SECRET"); s != "" {
+		if len(s) < 32 {
+			return c, nil, fmt.Errorf("CONTENT_TOKEN_SECRET must be at least 32 characters")
+		}
+		c.ContentSecret = []byte(s)
+	} else {
+		c.ContentSecret = make([]byte, 32)
+		_, _ = rand.Read(c.ContentSecret)
+		warn = append(warn, "CONTENT_TOKEN_SECRET is not set: the content host cannot check start URLs.")
+	}
+	if c.ContentBaseURL == "" {
+		c.ContentBaseURL = "http://localhost:8081"
+		warn = append(warn, "CONTENT_BASE_URL is not set: gated items point to http://localhost:8081.")
+	}
+	if c.ServiceTokens == "" {
+		warn = append(warn, "SERVICE_TOKENS is not set: the internal calls refuse every service.")
 	}
 	if !strings.HasSuffix(c.ProblemBase, "/") {
 		c.ProblemBase += "/"
