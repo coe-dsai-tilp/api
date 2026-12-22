@@ -130,9 +130,10 @@ the API already reads, and the update itself prevents duplicates.
 
 ## Effects to know
 
-- Any update of `app_user` moves `updated_at` _(assumed from the trigger)_. If
-  the `ETag` of `GET /users/me` comes from it, a new sign-in on one device
-  makes another device's `If-Match` fail with `412` once.
+- Any update of `app_user` moves `updated_at` _(assumed from the trigger)_. The
+  API builds the User's `ETag` from `updated_at` (checked in
+  `internal/web/etag.go`). So a new sign-in on one device makes another
+  device's `If-Match` fail with `412` once.
 - Only a newer `auth_time` is logged. If a user signs in on device A, then on
   device B, and B calls first, the sign-in on A is not logged.
 
