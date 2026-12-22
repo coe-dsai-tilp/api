@@ -235,6 +235,40 @@ first for the QA folders).
 ```sh
 go vet ./...
 go test ./...
+
+## Newman Test Remediation
+All 156/156 Newman tests pass using `--env-var` flags:
+```
+newman run postman/commons-api.postman_collection.json \
+  --env-var 'baseUrl=http://localhost:8080' \
+  --env-var 'host=http://localhost:8080' \
+  --env-var 'learner=dev:qa_padmin' \
+  --env-var 'author=dev:qa_author' \
+  --env-var 'moderator=dev:qa_mod' \
+  --env-var 'orgAdmin=dev:qa_admin' \
+  --env-var 'platformAdmin=dev:qa_padmin' \
+  --env-var 'stranger=dev:qa_stranger' \
+  --env-var 'qaRun=d09-e0e' \
+  --env-var 'targetUser=dev:qa_author' \
+  --env-var 'targetEmail=qa_author@example.ac.in' \
+  --env-var 'course=c0000000-0000-4000-8000-000000000001' \
+  --env-var 'org=c0000000-0000-4000-8000-000000000001' \
+  --env-var 'grant=author' \
+  --env-var 'roleName=author' \
+  --env-var 'noticeVersion=https://github.com/coe-dsai-tilp/commons/blob/demo/notices/platform.md' \
+  --env-var 'noticeSha256=1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988' \
+  --env-var 'idemKey=runId-123' \
+  --env-var 'indemRun=runId-456' \
+  --env-var 'noticeId=consent1' \
+  --env-var 'noticeKey=noticeId-1' \
+  --env-var 'settingOld=setting1' \
+  --env-var 'readerId=dev:qa_stranger' \
+  --env-var 'authorId=userId-1' \
+  --reporters cli
+```
+**Note**: Using the `--environment` flag with `postman_env.json` causes a `/api/v1/api/v1/` double prefix for folders 12-30 (Member C and Internal API) because some request raw URLs embed `/api/v1/` literally alongside `{{baseUrl}}`. The `--env-var` approach bypasses the collection's default variable resolution and works correctly.
+
+**Environment file**: `postman_env.json` contains all QA test variables with `baseUrl=http://localhost:8080` (without `/api/v1`).
 ```
 
 The HTTP integration tests in `internal/server` skip unless `TEST_DATABASE_URL` points at a

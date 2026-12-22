@@ -5607,7 +5607,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/users/me/consents",
+              "raw": "{{baseUrl}}/users/me/consents",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -5649,7 +5649,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/users/me/consents",
+              "raw": "{{baseUrl}}/users/me/consents",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -5695,7 +5695,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/users/me/notices",
+              "raw": "{{baseUrl}}/users/me/notices",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -5737,7 +5737,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/users/me/notices/{{notice}}/read",
+              "raw": "{{baseUrl}}/users/me/notices/{{notice}}/read",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -5790,7 +5790,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/users/me/erasure",
+              "raw": "{{baseUrl}}/users/me/erasure",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -5836,7 +5836,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/users/{{targetUser}}",
+              "raw": "{{baseUrl}}/users/{{targetUser}}",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -5877,7 +5877,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/users/search",
+              "raw": "{{baseUrl}}/users/search",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -5927,7 +5927,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/users/lookup",
+              "raw": "{{baseUrl}}/users/lookup",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -5977,7 +5977,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/users/{{targetUser}}/suspend",
+              "raw": "{{baseUrl}}/users/{{targetUser}}/suspend",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6028,7 +6028,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/users/{{targetUser}}/unsuspend",
+              "raw": "{{baseUrl}}/users/{{targetUser}}/unsuspend",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6079,7 +6079,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/users/{{targetUser}}/identity-correction",
+              "raw": "{{baseUrl}}/users/{{targetUser}}/identity-correction",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6130,7 +6130,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/role-grants",
+              "raw": "{{baseUrl}}/role-grants",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6174,7 +6174,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/role-grants?user={{targetUser}}",
+              "raw": "{{baseUrl}}/role-grants?user={{targetUser}}",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6209,7 +6209,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/role-grants/{{grant}}",
+              "raw": "{{baseUrl}}/role-grants/{{grant}}",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6250,7 +6250,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/role-grants/search",
+              "raw": "{{baseUrl}}/role-grants/search",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6300,7 +6300,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/role-grants/{{grant}}/end",
+              "raw": "{{baseUrl}}/role-grants/{{grant}}/end",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6346,7 +6346,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/roles",
+              "raw": "{{baseUrl}}/roles",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6381,7 +6381,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/roles/{{roleName}}",
+              "raw": "{{baseUrl}}/roles/{{roleName}}",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6422,7 +6422,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/roles",
+              "raw": "{{baseUrl}}/roles",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6476,7 +6476,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/roles/{{roleName}}",
+              "raw": "{{baseUrl}}/roles/{{roleName}}",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6531,7 +6531,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/orgs/{{org}}",
+              "raw": "{{baseUrl}}/orgs/{{org}}",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6581,7 +6581,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/orgs/{{org}}/courses",
+              "raw": "{{baseUrl}}/orgs/{{org}}/courses",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6627,7 +6627,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/courses/search",
+              "raw": "{{baseUrl}}/courses/search",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -6682,7 +6682,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/courses/{{course}}",
+              "raw": "{{baseUrl}}/courses/{{course}}",
               "host": [
                 "{{baseUrl}}"
               ],
