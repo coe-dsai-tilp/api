@@ -81,6 +81,8 @@ func New(d Deps) http.Handler {
 	mux.Handle("GET "+v1+"/internal/runs/{run}/scope", internalHandlers.Service("forum", internalHandlers.RunScope))
 	mux.Handle("POST "+v1+"/internal/notices", idempotency.Wrap(d.Pool, internalHandlers.Service("forum", internalHandlers.Notice)))
 	mux.Handle("GET "+v1+"/internal/gated-auth", internalHandlers.Service("content-host", internalHandlers.GatedAuth))
+	route("GET "+v1+"/users/me/consents", auth.SignedIn, u.ListConsents)
+	route("POST "+v1+"/users/me/consents", auth.SignedIn, u.CreateConsent)
 
 	// 5.3 Orgs and courses. Public reads.
 	route("GET "+v1+"/orgs", auth.PublicRead, c.ListOrgs)
