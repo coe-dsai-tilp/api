@@ -27,15 +27,20 @@ type consentJSON struct {
 	CreatedAt     ist.Time `json:"created_at"`
 }
 
+<<<<<<< HEAD
 type userRef struct {
 	ID string `json:"id"`
 }
 
 type noticeRef struct {
+=======
+type consentCurrentNotice struct {
+>>>>>>> 19b169b (24 bugs rectified)
 	NoticeVersion string `json:"notice_version"`
 	NoticeSHA256  string `json:"notice_sha256"`
 }
 
+<<<<<<< HEAD
 // consentState is the current state of one purpose (api.md section 3).
 type consentState struct {
 	Purpose       string     `json:"purpose"`
@@ -92,6 +97,17 @@ func consentStates(offered []settings.ConsentNotice, latest map[string]consentJS
 		out = append(out, st)
 	}
 	return out
+=======
+type consentStateJSON struct {
+	Purpose       string               `json:"purpose"`
+	Required      bool                 `json:"required"`
+	Granted       bool                 `json:"granted"`
+	RecordedAt    ist.Time             `json:"recorded_at"`
+	NoticeVersion *string              `json:"notice_version"`
+	NoticeSHA256  *string              `json:"notice_sha256"`
+	CurrentNotice consentCurrentNotice `json:"current_notice"`
+	NeedsConsent  bool                 `json:"needs_consent"`
+>>>>>>> 19b169b (24 bugs rectified)
 }
 
 // ListConsents is GET /users/me/consents (api.md section 5.1):
@@ -118,13 +134,22 @@ func (h *Handlers) ListConsents(w http.ResponseWriter, r *http.Request) error {
 	}
 	defer stateRows.Close()
 
+<<<<<<< HEAD
 	latest := map[string]consentJSON{}
+=======
+	stateByPurpose := map[string]consentJSON{}
+>>>>>>> 19b169b (24 bugs rectified)
 	for stateRows.Next() {
 		c, _, err := scanConsent(stateRows)
 		if err != nil {
 			return err
 		}
+<<<<<<< HEAD
 		latest[c.Purpose] = c
+=======
+		c.CreatedAt = ist.Of(created)
+		stateByPurpose[c.Purpose] = c
+>>>>>>> 19b169b (24 bugs rectified)
 	}
 	if err := stateRows.Err(); err != nil {
 		return err
@@ -133,6 +158,26 @@ func (h *Handlers) ListConsents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+<<<<<<< HEAD
+=======
+	state := make([]consentStateJSON, 0, len(offered))
+	for _, notice := range offered {
+		s := consentStateJSON{
+			Purpose:       notice.Purpose,
+			Required:      notice.Required,
+			CurrentNotice: consentCurrentNotice{NoticeVersion: notice.NoticeVersion, NoticeSHA256: notice.NoticeSHA256},
+		}
+		if last, ok := stateByPurpose[notice.Purpose]; ok {
+			s.Granted = last.Action == "grant"
+			s.RecordedAt = last.CreatedAt
+			version, hash := last.NoticeVersion, last.NoticeSHA256
+			s.NoticeVersion, s.NoticeSHA256 = &version, &hash
+			s.NeedsConsent = s.Granted &&
+				(version != notice.NoticeVersion || hash != notice.NoticeSHA256)
+		}
+		state = append(state, s)
+	}
+>>>>>>> 19b169b (24 bugs rectified)
 
 	// 2. Paginated history ledger, newest first.
 	var rows pgx.Rows

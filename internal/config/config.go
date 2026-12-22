@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -26,9 +27,11 @@ type Config struct {
 
 	CursorSecret []byte // CURSOR_SECRET; random per start if unset
 
-	ClientIPHeader string // CLIENT_IP_HEADER, for example CF-Connecting-IP
-	ProblemBase    string // PROBLEM_BASE
-	PublicBaseURL  string // PUBLIC_BASE_URL, the CDN host for public content
+	ClientIPHeader        string // CLIENT_IP_HEADER, for example CF-Connecting-IP
+	CORSOrigins           []string
+	CourseSearchRateLimit int
+	ProblemBase           string // PROBLEM_BASE
+	PublicBaseURL         string // PUBLIC_BASE_URL, the CDN host for public content
 
 	// S3 upload store (sahil uploads endpoints; kept from the sahil side
 	// of the merge, as feature config had no upload-store fields).
@@ -53,26 +56,35 @@ type Config struct {
 func Load() (Config, []string, error) {
 	var warn []string
 	c := Config{
-		Addr:           env("LISTEN_ADDR", ":8080"),
-		DatabaseURL:    os.Getenv("DATABASE_URL"),
-		OIDCIssuer:     os.Getenv("OIDC_ISSUER"),
-		OIDCAudience:   os.Getenv("OIDC_AUDIENCE"),
-		OIDCJWKSURL:    os.Getenv("OIDC_JWKS_URL"),
-		DevAuth:        os.Getenv("DEV_AUTH") == "1",
-		Env:            env("APP_ENV", "development"),
-		ClientIPHeader: os.Getenv("CLIENT_IP_HEADER"),
-		ProblemBase:    env("PROBLEM_BASE", "https://commons.example/problems/"),
-		PublicBaseURL:  strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"),
-		S3Endpoint:     env("S3_ENDPOINT", "https://s3.ap-south-1.amazonaws.com"),
-		S3Region:       env("S3_REGION", "ap-south-1"),
-		S3Bucket:       os.Getenv("S3_UPLOADS_BUCKET"),
-		S3AccessKey:    os.Getenv("S3_ACCESS_KEY"),
-		S3SecretKey:    os.Getenv("S3_SECRET_KEY"),
-		ContentBaseURL: strings.TrimRight(os.Getenv("CONTENT_BASE_URL"), "/"),
-		ServiceTokens:  os.Getenv("SERVICE_TOKENS"),
+		Addr:                  env("LISTEN_ADDR", ":8080"),
+		DatabaseURL:           os.Getenv("DATABASE_URL"),
+		OIDCIssuer:            os.Getenv("OIDC_ISSUER"),
+		OIDCAudience:          os.Getenv("OIDC_AUDIENCE"),
+		OIDCJWKSURL:           os.Getenv("OIDC_JWKS_URL"),
+		DevAuth:               os.Getenv("DEV_AUTH") == "1",
+		Env:                   env("APP_ENV", "development"),
+		ClientIPHeader:        os.Getenv("CLIENT_IP_HEADER"),
+		CORSOrigins:           splitCSV(os.Getenv("CORS_ORIGINS")),
+		CourseSearchRateLimit: 120,
+		ProblemBase:           env("PROBLEM_BASE", "https://commons.example/problems/"),
+		PublicBaseURL:         strings.TrimRight(os.Getenv("PUBLIC_BASE_URL"), "/"),
+		S3Endpoint:            env("S3_ENDPOINT", "https://s3.ap-south-1.amazonaws.com"),
+		S3Region:              env("S3_REGION", "ap-south-1"),
+		S3Bucket:              os.Getenv("S3_UPLOADS_BUCKET"),
+		S3AccessKey:           os.Getenv("S3_ACCESS_KEY"),
+		S3SecretKey:           os.Getenv("S3_SECRET_KEY"),
+		ContentBaseURL:        strings.TrimRight(os.Getenv("CONTENT_BASE_URL"), "/"),
+		ServiceTokens:         os.Getenv("SERVICE_TOKENS"),
 	}
 	if c.DatabaseURL == "" {
 		return c, nil, errors.New("DATABASE_URL is not set")
+	}
+	if s := os.Getenv("COURSE_SEARCH_RATE_LIMIT"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > 100000 {
+			return c, nil, errors.New("COURSE_SEARCH_RATE_LIMIT must be an integer from 1 through 100000")
+		}
+		c.CourseSearchRateLimit = n
 	}
 	if c.S3Bucket != "" && (c.S3AccessKey == "" || c.S3SecretKey == "") {
 		return c, nil, errors.New("set S3_ACCESS_KEY and S3_SECRET_KEY when S3_UPLOADS_BUCKET is set")
@@ -98,8 +110,13 @@ func Load() (Config, []string, error) {
 		}
 		c.CursorSecret = []byte(s)
 	} else {
+		if c.Env == "production" {
+			return c, nil, errors.New("CURSOR_SECRET must be set in production")
+		}
 		c.CursorSecret = make([]byte, 32)
-		_, _ = rand.Read(c.CursorSecret)
+		if _, err := rand.Read(c.CursorSecret); err != nil {
+			return c, nil, fmt.Errorf("generate CURSOR_SECRET: %w", err)
+		}
 		warn = append(warn, "CURSOR_SECRET is not set: cursors stop working at restart, and differ between instances.")
 	}
 	if s := os.Getenv("CONTENT_TOKEN_SECRET"); s != "" {
@@ -108,8 +125,13 @@ func Load() (Config, []string, error) {
 		}
 		c.ContentSecret = []byte(s)
 	} else {
+		if c.Env == "production" {
+			return c, nil, errors.New("CONTENT_TOKEN_SECRET must be set in production")
+		}
 		c.ContentSecret = make([]byte, 32)
-		_, _ = rand.Read(c.ContentSecret)
+		if _, err := rand.Read(c.ContentSecret); err != nil {
+			return c, nil, fmt.Errorf("generate CONTENT_TOKEN_SECRET: %w", err)
+		}
 		warn = append(warn, "CONTENT_TOKEN_SECRET is not set: the content host cannot check start URLs.")
 	}
 	if c.ContentBaseURL == "" {
@@ -130,4 +152,14 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func splitCSV(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if value := strings.TrimSpace(part); value != "" {
+			out = append(out, value)
+		}
+	}
+	return out
 }

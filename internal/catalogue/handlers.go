@@ -70,7 +70,10 @@ func (h *Handlers) page(r *http.Request, bind string) (web.Page, error) {
 	return h.Pager.Parse(r, bind, max)
 }
 
+<<<<<<< HEAD
 // bodyPage is page for a search body.
+=======
+>>>>>>> 19b169b (24 bugs rectified)
 func (h *Handlers) bodyPage(r *http.Request, b web.SearchBody, bind string) (web.Page, error) {
 	max, err := settings.Int(r.Context(), h.Pool, "page_size_max", web.HardCeiling)
 	if err != nil {

@@ -10,7 +10,11 @@ conflicts). `develop` and `sahil`/`feature`/`ekam` remote branches were deleted 
 merge; `master` is a separate history and is not included here.
 
 **Totals:** 84 API endpoints (81 under `/api/v1` + 3 internal service endpoints), plus
+<<<<<<< HEAD
 `GET /healthz`. By method: 43 GET, 33 POST, 4 PATCH, 4 PUT, 1 DELETE.
+=======
+`GET /healthz`. By method: 43 GET, 32 POST, 4 PATCH, 4 PUT, 1 DELETE.
+>>>>>>> 19b169b (24 bugs rectified)
 
 ## Conventions
 
@@ -33,7 +37,7 @@ merge; `master` is a separate history and is not included here.
 | PublicRead | Anonymous allowed; suspended users are still refused |
 | SignedIn | Valid token, onboarding not required |
 | Onboarded | Valid token + finished onboarding |
-| PrivacyCall | Answered even for suspended users (`GET /users/me`, permissions) |
+| PrivacyCall | Answered even for suspended users (`GET /users/me`, permissions, erasure request) |
 | Service token | Internal call; bearer token for the named service (`SERVICE_TOKENS`) |
 
 ## Operations
@@ -52,7 +56,7 @@ merge; `master` is a separate history and is not included here.
 | 4 | GET | `/api/v1/users/me/display-name-suggestions` | SignedIn | Suggest display names (`Suggestions`) |
 | 5 | GET | `/api/v1/users/me/consents` | SignedIn | List consent states (`ListConsents`) |
 | 6 | POST | `/api/v1/users/me/consents` * | SignedIn | Grant/withdraw consents (`CreateConsent`) |
-| 7 | POST | `/api/v1/users/me/erasure` * | SignedIn | Request account erasure; recent sign-in required, starts `user.erasure` job (`RequestErasure`) |
+| 7 | POST | `/api/v1/users/me/erasure` * | PrivacyCall | Request account erasure; recent sign-in required, starts `user.erasure` job (`RequestErasure`) |
 | 8 | GET | `/api/v1/users/{id}` | Onboarded | Get a user (`GetUser`) |
 | 9 | POST | `/api/v1/users/search` * | Onboarded | Search users (`SearchUsers`) |
 | 10 | POST | `/api/v1/users/lookup` * | Onboarded | Look up users (`LookupUsers`) |
@@ -84,6 +88,7 @@ merge; `master` is a separate history and is not included here.
 | 26 | GET | `/api/v1/orgs/{id}` | PublicRead | Get an org (`GetOrg`) |
 | 27 | GET | `/api/v1/orgs/{id}/courses` | PublicRead | List an org's courses (`ListOrgCourses`) |
 | 28 | GET | `/api/v1/courses` | PublicRead | List courses (`ListCourses`) |
+| 28a | POST | `/api/v1/courses/search` | PublicRead | Search public courses (`SearchCourses`) |
 | 29 | GET | `/api/v1/courses/{course}` | PublicRead | Get a course (`GetCourse`) |
 | 30 | GET | `/api/v1/courses/{course}/runs` | PublicRead | List a course's runs (`ListCourseRuns`) |
 | 31 | GET | `/api/v1/courses/{course}/runs/{rrr}` | PublicRead | Get a run by course run code (`GetCourseRun`) |
@@ -186,12 +191,18 @@ Reading is decided by the flow-3 decision table in `internal/access`
 | `PUBLIC_BASE_URL` | Public/CDN base URL | — |
 | `PROBLEM_BASE` | Prefix for problem type URIs | `https://commons.example/problems/` |
 | `CLIENT_IP_HEADER` | Header trusted for the client IP | — |
+| `CORS_ORIGINS` | Comma-separated browser origins allowed by the API; security headers are always sent | none |
+| `COURSE_SEARCH_RATE_LIMIT` | Fallback course-search requests per minute per client IP | `120` |
 | `SERVICE_TOKENS` | Internal service credentials, `name=token` pairs | — |
 | `S3_ENDPOINT`, `S3_REGION` | Upload store endpoint/region | `https://s3.ap-south-1.amazonaws.com`, `ap-south-1` |
 | `S3_UPLOADS_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | Upload store bucket (access key/secret required when set) | unset = uploads disabled |
 
 PostgreSQL 16+ is required. Put the database password in a password file
 (`%APPDATA%\postgresql\pgpass.conf` on Windows) rather than in the URL.
+In production, `CURSOR_SECRET` and `CONTENT_TOKEN_SECRET` are required and
+must be stable across restarts and API instances. For browser clients, set
+`CORS_ORIGINS` to exact origins such as `https://learn.example.edu`; wildcard
+origins are not supported.
 
 ## Run locally
 
@@ -232,47 +243,29 @@ first for the QA folders).
 
 ## Tests
 
+The HTTP integration tests require a migrated disposable database configured with
+`TEST_DATABASE_URL`.
+
 ```sh
 go vet ./...
-go test ./...
-
-## Newman Test Remediation
-All 156/156 Newman tests pass using `--env-var` flags:
-```
-newman run postman/commons-api.postman_collection.json \
-  --env-var 'baseUrl=http://localhost:8080' \
-  --env-var 'host=http://localhost:8080' \
-  --env-var 'learner=dev:qa_padmin' \
-  --env-var 'author=dev:qa_author' \
-  --env-var 'moderator=dev:qa_mod' \
-  --env-var 'orgAdmin=dev:qa_admin' \
-  --env-var 'platformAdmin=dev:qa_padmin' \
-  --env-var 'stranger=dev:qa_stranger' \
-  --env-var 'qaRun=d09-e0e' \
-  --env-var 'targetUser=dev:qa_author' \
-  --env-var 'targetEmail=qa_author@example.ac.in' \
-  --env-var 'course=c0000000-0000-4000-8000-000000000001' \
-  --env-var 'org=c0000000-0000-4000-8000-000000000001' \
-  --env-var 'grant=author' \
-  --env-var 'roleName=author' \
-  --env-var 'noticeVersion=https://github.com/coe-dsai-tilp/commons/blob/demo/notices/platform.md' \
-  --env-var 'noticeSha256=1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988' \
-  --env-var 'idemKey=runId-123' \
-  --env-var 'indemRun=runId-456' \
-  --env-var 'noticeId=consent1' \
-  --env-var 'noticeKey=noticeId-1' \
-  --env-var 'settingOld=setting1' \
-  --env-var 'readerId=dev:qa_stranger' \
-  --env-var 'authorId=userId-1' \
-  --reporters cli
-```
-**Note**: Using the `--environment` flag with `postman_env.json` causes a `/api/v1/api/v1/` double prefix for folders 12-30 (Member C and Internal API) because some request raw URLs embed `/api/v1/` literally alongside `{{baseUrl}}`. The `--env-var` approach bypasses the collection's default variable resolution and works correctly.
-
-**Environment file**: `postman_env.json` contains all QA test variables with `baseUrl=http://localhost:8080` (without `/api/v1`).
+go test -count=1 ./...
 ```
 
-The HTTP integration tests in `internal/server` skip unless `TEST_DATABASE_URL` points at a
-migrated test database.
+Latest validation used a temporary PostgreSQL 16 database: `go test -count=1 ./...`
+and `go vet ./...` passed. The temporary database was removed afterward.
+
+## Newman
+
+Run `postman/qa-setup.sql` after the demo seed, start the API with `DEV_AUTH=1`
+and the documented service tokens, then run
+`newman run postman/commons-api.postman_collection.json`. `baseUrl` must include
+`/api/v1`; `host` is the server origin for health and internal routes. Upload
+flows also need a configured S3/MinIO store.
+
+The collection's URL-prefix inconsistency has been fixed, but a clean full
+Newman run has not yet been verified. The previous attempt used mismatched
+token/test variables and had no upload store configured, so its failures are
+not a passing result.
 
 ## Not in this service
 

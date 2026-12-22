@@ -4,8 +4,14 @@ package roles
 
 import (
 	"context"
+<<<<<<< HEAD
 	"errors"
 	"net/http"
+=======
+	"encoding/json"
+	"net/http"
+	"net/url"
+>>>>>>> 19b169b (24 bugs rectified)
 	"regexp"
 	"slices"
 	"strconv"
@@ -179,6 +185,9 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 	if len(req.Roles) == 0 {
 		return web.InvalidField("/roles", "Provide at least one role.")
 	}
+	if slices.Contains(req.Roles, "learner") && req.Scope.Type != "run" {
+		return web.InvalidField("/scope/type", "learner is granted at Run scope only.")
+	}
 
 	validFrom := time.Now()
 	if req.ValidFrom != nil && *req.ValidFrom != "" {
@@ -239,6 +248,21 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 					return web.InvalidField("/roles", "Unknown role: %s", roleName)
 				}
 				return err
+			}
+			if roleName == "learner" {
+				var active bool
+				if err := tx.QueryRow(ctx, `
+					SELECT EXISTS (
+						SELECT 1 FROM role_grant
+						 WHERE user_id = $1 AND role_id = $2
+						   AND scope_type = 'run' AND scope_id = $3
+						   AND valid_from <= now() AND (valid_to IS NULL OR now() < valid_to)
+					)`, req.User, roleID, scopeID).Scan(&active); err != nil {
+					return err
+				}
+				if active {
+					return web.Problem(web.AlreadyEnrolled, "The user is already enrolled in this run.")
+				}
 			}
 
 			var grantID string
@@ -346,11 +370,61 @@ func (h *Handlers) ListGrants(w http.ResponseWriter, r *http.Request) error {
 }
 
 type grantFilter struct {
+<<<<<<< HEAD
 	User      string
 	Role      string
 	ScopeType string
 	ScopeID   *string
 	Active    *bool
+=======
+	User      string  `json:"user"`
+	Role      string  `json:"role"`
+	ScopeType string  `json:"scope_type"`
+	ScopeID   *string `json:"scope_id"`
+	Active    *bool   `json:"active"`
+	ValidFrom *string `json:"valid_from"`
+	ValidTo   *string `json:"valid_to"`
+	Sort      string  `json:"-"`
+}
+
+// SearchGrants is POST /role-grants/search (api.md section 5.2).
+func (h *Handlers) SearchGrants(w http.ResponseWriter, r *http.Request) error {
+	var body web.SearchBody
+	if _, err := web.ReadBody(r, &body, true, web.MediaJSON); err != nil {
+		return err
+	}
+	filter, err := json.Marshal(body.Filter)
+	if err != nil {
+		return err
+	}
+	var f grantFilter
+	if err := json.Unmarshal(filter, &f); err != nil {
+		return web.InvalidField("/filter", "Must be an object.")
+	}
+	for field := range body.Filter {
+		if !slices.Contains([]string{"user", "role", "scope_type", "scope_id", "active", "valid_from", "valid_to"}, field) {
+			return web.InvalidField("/filter/"+field, "Not a filter field of this search.")
+		}
+	}
+	if len(body.Sort) > 1 || (len(body.Sort) == 1 && !slices.Contains([]string{"-valid_from", "valid_from", "-created_at", "created_at"}, body.Sort[0])) {
+		return web.InvalidField("/sort", "Sort by valid_from or created_at.")
+	}
+	f.Sort = "-valid_from"
+	if len(body.Sort) == 1 {
+		f.Sort = body.Sort[0]
+	}
+	q := r.URL.Query()
+	if body.Limit != nil {
+		q.Set("limit", strconv.Itoa(*body.Limit))
+	}
+	if body.Cursor != nil {
+		q.Set("cursor", *body.Cursor)
+	}
+	r2 := r.Clone(r.Context())
+	r2.URL = &url.URL{Path: r.URL.Path, RawQuery: q.Encode()}
+	bind, _ := json.Marshal(body)
+	return h.queryGrants(w, r2, f, "POST /role-grants/search|"+string(bind))
+>>>>>>> 19b169b (24 bugs rectified)
 }
 
 func (h *Handlers) queryGrants(w http.ResponseWriter, r *http.Request, f grantFilter, bindPrefix string) error {
@@ -420,18 +494,49 @@ func (h *Handlers) queryGrants(w http.ResponseWriter, r *http.Request, f grantFi
 			conds = append(conds, "NOT (g.valid_from <= now() AND (g.valid_to IS NULL OR now() < g.valid_to))")
 		}
 	}
+<<<<<<< HEAD
+=======
+	if f.ValidFrom != nil && *f.ValidFrom != "" {
+		t, err := time.Parse(time.RFC3339, *f.ValidFrom)
+		if err != nil {
+			return web.InvalidField("/valid_from", "Use RFC 3339 timestamp.")
+		}
+		add("g.valid_from >= ?", t)
+	}
+	if f.ValidTo != nil && *f.ValidTo != "" {
+		t, err := time.Parse(time.RFC3339, *f.ValidTo)
+		if err != nil {
+			return web.InvalidField("/valid_to", "Use RFC 3339 timestamp.")
+		}
+		add("g.valid_to <= ?", t)
+	}
+	sortExpr, desc := "g.valid_from", true
+	if f.Sort == "created_at" || f.Sort == "-created_at" {
+		sortExpr, desc = "g.created_at", strings.HasPrefix(f.Sort, "-")
+	} else if f.Sort == "valid_from" {
+		desc = false
+	}
+>>>>>>> 19b169b (24 bugs rectified)
 	if len(pg.After) == 2 {
 		at, err := time.Parse(time.RFC3339Nano, pg.After[0])
 		if err != nil {
 			return web.InvalidField("?cursor", "The cursor is not valid for this list.")
 		}
 		args = append(args, at, pg.After[1])
-		conds = append(conds, "(g.created_at, g.id::text) < ($"+strconv.Itoa(len(args)-1)+", $"+strconv.Itoa(len(args))+")")
+		cmp := ">"
+		if desc {
+			cmp = "<"
+		}
+		conds = append(conds, "("+sortExpr+", g.id::text) "+cmp+" ($"+strconv.Itoa(len(args)-1)+"::timestamptz, $"+strconv.Itoa(len(args))+"::text)")
 	}
 
 	args = append(args, pg.Limit+1)
+	orderDir := "ASC"
+	if desc {
+		orderDir = "DESC"
+	}
 	sql := grantSelect + " WHERE " + strings.Join(conds, " AND ") +
-		" ORDER BY g.created_at DESC, g.id::text DESC LIMIT $" + strconv.Itoa(len(args))
+		" ORDER BY " + sortExpr + " " + orderDir + ", g.id::text " + orderDir + " LIMIT $" + strconv.Itoa(len(args))
 
 	rows, err := h.Pool.Query(ctx, sql, args...)
 	if err != nil {
@@ -453,7 +558,10 @@ func (h *Handlers) queryGrants(w http.ResponseWriter, r *http.Request, f grantFi
 
 	w.Header().Set("Cache-Control", "no-store")
 	return web.WriteJSON(w, http.StatusOK, web.Finish(h.Pager, pg, items, func(g grantJSON) []string {
-		return []string{g.createdAt.UTC().Format(time.RFC3339Nano), g.ID}
+		if sortExpr == "g.created_at" {
+			return []string{g.createdAt.UTC().Format(time.RFC3339Nano), g.ID}
+		}
+		return []string{g.ValidFrom.Time.UTC().Format(time.RFC3339Nano), g.ID}
 	}))
 }
 
@@ -538,12 +646,18 @@ func (h *Handlers) EndGrant(w http.ResponseWriter, r *http.Request) error {
 			return web.Problem(web.NotFound, "No such role grant.")
 		}
 
+<<<<<<< HEAD
 		var ended bool
 		if err := tx.QueryRow(ctx, `SELECT coalesce(valid_to <= now(), false) FROM role_grant WHERE id = $1 FOR UPDATE`, id).Scan(&ended); err != nil {
 			return err
 		}
 		if ended {
 			return web.Problem(web.InvalidTransition, "This grant has already ended.")
+=======
+		// Choice: ending an ended grant gives 409 (approved).
+		if !g.ValidTo.IsZero() {
+			return web.Problem(web.InvalidTransition, "Role grant already ended.")
+>>>>>>> 19b169b (24 bugs rectified)
 		}
 
 		if _, err := tx.Exec(ctx, `
@@ -656,8 +770,11 @@ type roleReq struct {
 
 var roleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
+<<<<<<< HEAD
 // knownPermissions are those of the Role table in data-model.md, without
 // role.grant:<role>.
+=======
+>>>>>>> 19b169b (24 bugs rectified)
 var knownPermissions = strings.Fields(`
 	content.read content.read_enrolled preview.read attempt.create post.create post.read
 	certificate.read_own run.create run.write repo.read revision.append qb.write run.submit
@@ -666,6 +783,7 @@ var knownPermissions = strings.Fields(`
 	consent.read erasure.process incident.manage query.unbounded post.moderate report.handle
 	grievance.handle infraction.record note.create note.read`)
 
+<<<<<<< HEAD
 // checkPermissions refuses unknown permission strings (api.md section 5.2).
 func checkPermissions(ctx context.Context, q db.Q, perms []string, self string) error {
 	for _, p := range perms {
@@ -674,12 +792,26 @@ func checkPermissions(ctx context.Context, q db.Q, perms []string, self string) 
 			ok = role == self
 			if !ok {
 				if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM role WHERE name = $1)`, role).Scan(&ok); err != nil {
+=======
+func checkPermissions(ctx context.Context, q db.Q, perms []string, self string) error {
+	for _, permission := range perms {
+		known := slices.Contains(knownPermissions, permission)
+		if role, isGrant := strings.CutPrefix(permission, "role.grant:"); isGrant {
+			known = role == self
+			if !known {
+				if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM role WHERE name = $1)`, role).Scan(&known); err != nil {
+>>>>>>> 19b169b (24 bugs rectified)
 					return err
 				}
 			}
 		}
+<<<<<<< HEAD
 		if !ok {
 			return web.InvalidField("/permissions", "Unknown permission: %s", p)
+=======
+		if !known {
+			return web.InvalidField("/permissions", "Unknown permission: %s", permission)
+>>>>>>> 19b169b (24 bugs rectified)
 		}
 	}
 	return nil

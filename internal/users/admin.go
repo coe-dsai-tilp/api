@@ -32,7 +32,11 @@ func hasAnyRoleGrantPerm(ctx context.Context, q db.Q, userID string) (bool, erro
 			SELECT 1
 			  FROM role_grant g
 			  JOIN role r ON r.id = g.role_id
+<<<<<<< HEAD
 			 CROSS JOIN LATERAL jsonb_array_elements_text(r.permissions) AS p(name)
+=======
+			  CROSS JOIN LATERAL jsonb_array_elements_text(r.permissions) AS p(name)
+>>>>>>> 19b169b (24 bugs rectified)
 			 WHERE g.user_id = $1
 			   AND g.valid_from <= now()
 			   AND (g.valid_to IS NULL OR now() < g.valid_to)
@@ -223,8 +227,13 @@ func (h *Handlers) LookupUsers(w http.ResponseWriter, r *http.Request) error {
 		}
 
 		returned := make([]string, len(items))
+<<<<<<< HEAD
 		for i, it := range items {
 			returned[i] = it.ID
+=======
+		for i, item := range items {
+			returned[i] = item.ID
+>>>>>>> 19b169b (24 bugs rectified)
 		}
 		return audit.Write(ctx, tx, audit.Event{
 			Actor:  caller.User.ID,

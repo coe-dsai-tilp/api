@@ -350,6 +350,10 @@ func TestTokensAndPublicReads(t *testing.T) {
 func TestProgressAndCompletion(t *testing.T) {
 	e := setup(t)
 	_, run, _, _ := e.fixtures()
+	// This test records progress, so make the fixture Run available now rather
+	// than at the default starts_at five days in the future.
+	e.exec(`UPDATE run ru SET starts_at = now() - interval '1 hour'
+		FROM course c WHERE c.id = ru.course_id AND c.code || '-' || ru.code = $1`, run)
 	user := e.user("learner")
 	e.expect(e.do("GET", "/users/me", user, "", ""), 200, "")
 	body := onboardingBody

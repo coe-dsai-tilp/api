@@ -27,15 +27,17 @@ import (
 
 // Deps are what the server needs.
 type Deps struct {
-	Pool           *pgxpool.Pool
-	Verifier       auth.Verifier
-	Pager          *web.Pager
-	Log            *slog.Logger
-	ClientIPHeader string
-	PublicBaseURL  string
-	UploadStore    uploads.Store
-	ContentSigner  content.Signer
-	Services       service.Credentials
+	Pool                  *pgxpool.Pool
+	Verifier              auth.Verifier
+	Pager                 *web.Pager
+	Log                   *slog.Logger
+	ClientIPHeader        string
+	CORSOrigins           []string
+	CourseSearchRateLimit int
+	PublicBaseURL         string
+	UploadStore           uploads.Store
+	ContentSigner         content.Signer
+	Services              service.Credentials
 }
 
 // New builds the HTTP handler.
@@ -82,8 +84,13 @@ func New(d Deps) http.Handler {
 	route("PATCH "+v1+"/users/me", auth.SignedIn, u.PatchMe)
 	route("POST "+v1+"/users/me/onboarding", auth.SignedIn, u.Onboard)
 	route("GET "+v1+"/users/me/display-name-suggestions", auth.SignedIn, u.Suggestions)
+<<<<<<< HEAD
 	route("GET "+v1+"/users/me/consents", auth.PrivacyCall, u.ListConsents)
 	act("POST "+v1+"/users/me/consents", auth.PrivacyCall, u.CreateConsent)
+=======
+	route("GET "+v1+"/users/me/consents", auth.SignedIn, u.ListConsents)
+	act("POST "+v1+"/users/me/consents", auth.SignedIn, u.CreateConsent)
+>>>>>>> 19b169b (24 bugs rectified)
 	act("POST "+v1+"/users/me/erasure", auth.PrivacyCall, u.RequestErasure)
 	route("GET "+v1+"/users/{id}", auth.Onboarded, u.GetUser)
 	act("POST "+v1+"/users/search", auth.Onboarded, u.SearchUsers)
@@ -183,7 +190,9 @@ func New(d Deps) http.Handler {
 	return web.Chain(mux,
 		web.RequestIDMiddleware,
 		web.ClientIPMiddleware(d.ClientIPHeader),
+		web.CourseSearchRateLimit(d.CourseSearchRateLimit),
 		web.AccessLog(d.Log),
 		web.Recover(d.Log),
+		web.SecurityHeaders(d.CORSOrigins),
 	)
 }

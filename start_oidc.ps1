@@ -1,4 +1,4 @@
-cd 'G:\final_api_backend\api'
+Set-Location $PSScriptRoot
 $env:OIDC_ISSUER='http://localhost:8081/realms/commons'
 $env:OIDC_AUDIENCE='commons-api'
 $env:OIDC_JWKS_URL='http://localhost:8081/realms/commons/protocol/openid-connect/certs'
@@ -8,4 +8,7 @@ Write-Host "OIDC_ISSUER=$env:OIDC_ISSUER"
 Write-Host "OIDC_AUDIENCE=$env:OIDC_AUDIENCE"
 Write-Host "OIDC_JWKS_URL=$env:OIDC_JWKS_URL"
 Write-Host "DEV_AUTH=$env:DEV_AUTH"
-& ./api.exe
+if (-not $env:DATABASE_URL) {
+    throw 'Set DATABASE_URL before starting the API.'
+}
+go run ./cmd/api

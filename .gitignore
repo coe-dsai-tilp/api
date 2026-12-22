@@ -1,5 +1,19 @@
-dist/
-bin/
-*.test
-*.out
-.env
+# Go build outputs
+/api.exe
+/api
+/bin/
+
+# JavaScript/Newman dependencies and generated reports
+/node_modules/
+/newman/
+/newman_test_output.txt
+
+# Local logs and secrets
+*.log
+*.env
+!.env.example
+kc_token*.txt
+
+# Python
+__pycache__/
+*.py[cod]

@@ -64,11 +64,20 @@ func (e *env) noticeFor(token string) string {
 
 func TestMemberCConsentsNoticesErasure(t *testing.T) {
 	e := setup(t)
+<<<<<<< HEAD
 	// A bare test database has no notices; this test needs them.
 	e.exec(`INSERT INTO platform_setting (key, value) VALUES ('consent_notices', '[
 		{"purpose":"platform_use","required":true,"language":"en","notice_version":"https://example.org/p","notice_sha256":"1111111111111111111111111111111111111111111111111111111111111111"},
 		{"purpose":"marketing","required":false,"language":"en","notice_version":"https://example.org/m","notice_sha256":"2222222222222222222222222222222222222222222222222222222222222222"}]')
 		ON CONFLICT (key) DO NOTHING`)
+=======
+	// Keep this integration test self-contained on a freshly migrated database.
+	e.exec(`INSERT INTO platform_setting (key, value) VALUES
+		('consent_notices', $1::jsonb)
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+		`[{"purpose":"platform_use","required":true,"language":"en","notice_version":"https://example.test/platform.md","notice_sha256":"1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"},
+		  {"purpose":"marketing","required":false,"language":"en","notice_version":"https://example.test/marketing.md","notice_sha256":"2f2e3d4c5b6a79881f2e3d4c5b6a79882f2e3d4c5b6a79881f2e3d4c5b6a7988"}]`)
+>>>>>>> 19b169b (24 bugs rectified)
 	token := e.user("consenter")
 	r := e.onboardMemberC(token)
 	uid := r.body["id"].(string)

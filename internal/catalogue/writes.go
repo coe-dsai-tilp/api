@@ -2,6 +2,7 @@ package catalogue
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -25,8 +26,28 @@ import (
 
 var slugPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
+<<<<<<< HEAD
 // fixedReserved is the minimum list of api.md section 1.
 var fixedReserved = []string{"search", "new", "me", "admin", "api", "runs", "items", "settings", "courses", "orgs"}
+=======
+var minimumReservedSlugs = []string{"search", "new", "me", "admin", "api", "runs", "items", "settings", "courses", "orgs"}
+
+func reservedSlug(ctx context.Context, q db.Q, slug string) (bool, error) {
+	reserved := append([]string(nil), minimumReservedSlugs...)
+	raw, err := settings.Raw(ctx, q, "reserved_slugs")
+	if err != nil {
+		return false, err
+	}
+	if len(raw) != 0 {
+		var configured []string
+		if err := json.Unmarshal(raw, &configured); err != nil {
+			return false, err
+		}
+		reserved = append(reserved, configured...)
+	}
+	return slices.Contains(reserved, slug), nil
+}
+>>>>>>> 19b169b (24 bugs rectified)
 
 func isNullJSON(b json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(b), []byte("null"))
@@ -141,6 +162,7 @@ func (h *Handlers) PatchOrg(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if !ok {
+<<<<<<< HEAD
 		// Orgs are public, so an existing one is not hidden.
 		var exists bool
 		if err := h.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM org WHERE id = $1)`, id).Scan(&exists); err != nil {
@@ -150,6 +172,9 @@ func (h *Handlers) PatchOrg(w http.ResponseWriter, r *http.Request) error {
 			return web.Problem(web.Forbidden, "You may not change this org.")
 		}
 		return web.Problem(web.NotFound, "No such org.")
+=======
+		return web.Problem(web.Forbidden, "You may not update this Org.")
+>>>>>>> 19b169b (24 bugs rectified)
 	}
 
 	var patch map[string]json.RawMessage
@@ -277,6 +302,7 @@ func (h *Handlers) CreateCourse(w http.ResponseWriter, r *http.Request) error {
 	slug := strings.TrimSpace(req.Slug)
 	title := strings.TrimSpace(req.Title)
 	var errs []web.FieldError
+<<<<<<< HEAD
 	var reserved []string
 	raw, err := settings.Raw(ctx, h.Pool, "reserved_slugs")
 	if err != nil {
@@ -287,6 +313,15 @@ func (h *Handlers) CreateCourse(w http.ResponseWriter, r *http.Request) error {
 	case !slugPattern.MatchString(slug) || len(slug) < 3 || len(slug) > 40:
 		errs = append(errs, web.FieldError{Pointer: "/slug", Message: "3 to 40 lowercase letters, digits and hyphens, starting with a letter."})
 	case slices.Contains(fixedReserved, slug) || slices.Contains(reserved, slug):
+=======
+	if !slugPattern.MatchString(slug) {
+		errs = append(errs, web.FieldError{Pointer: "/slug", Message: "A lowercase letter followed by lowercase letters, digits, and hyphens (3 to 40 characters)."})
+	} else if len(slug) < 3 || len(slug) > 40 {
+		errs = append(errs, web.FieldError{Pointer: "/slug", Message: "3 to 40 characters."})
+	} else if reserved, err := reservedSlug(ctx, h.Pool, slug); err != nil {
+		return err
+	} else if reserved {
+>>>>>>> 19b169b (24 bugs rectified)
 		errs = append(errs, web.FieldError{Pointer: "/slug", Message: "This slug is reserved."})
 	}
 	if title == "" {
@@ -436,6 +471,7 @@ func (h *Handlers) PatchCourse(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if !ok {
+<<<<<<< HEAD
 			visible, err := CourseVisible(ctx, tx, caller.ID, &Course{ID: cur.ID, OrgID: cur.Org.ID})
 			if err != nil {
 				return err
@@ -444,6 +480,9 @@ func (h *Handlers) PatchCourse(w http.ResponseWriter, r *http.Request) error {
 				return web.Problem(web.Forbidden, "You may not change this course.")
 			}
 			return web.Problem(web.NotFound, "No such course.")
+=======
+			return web.Problem(web.Forbidden, "You may not update this Course.")
+>>>>>>> 19b169b (24 bugs rectified)
 		}
 		if err := web.CheckIfMatch(r, web.ETag(cur.ID, cur.updatedAt)); err != nil {
 			return err

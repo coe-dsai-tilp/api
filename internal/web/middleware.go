@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -88,6 +90,98 @@ func ClientIPMiddleware(header string) func(http.Handler) http.Handler {
 func ClientIP(ctx context.Context) string {
 	ip, _ := ctx.Value(keyClientIP).(string)
 	return ip
+}
+
+// SecurityHeaders adds browser hardening headers and handles CORS for the
+// explicitly configured browser origins. An empty allow-list disables CORS.
+func SecurityHeaders(origins []string) func(http.Handler) http.Handler {
+	allowed := make(map[string]struct{}, len(origins))
+	for _, origin := range origins {
+		allowed[strings.TrimRight(strings.TrimSpace(origin), "/")] = struct{}{}
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := w.Header()
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("X-Frame-Options", "DENY")
+			h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+
+			origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+			if origin != "" {
+				h.Add("Vary", "Origin")
+				if _, ok := allowed[origin]; ok {
+					h.Set("Access-Control-Allow-Origin", origin)
+					h.Set("Access-Control-Expose-Headers", "ETag, Location, Retry-After, X-Request-Id")
+				} else if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+					http.Error(w, "origin is not allowed", http.StatusForbidden)
+					return
+				}
+			}
+			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+				if _, ok := allowed[origin]; !ok {
+					http.Error(w, "origin is not allowed", http.StatusForbidden)
+					return
+				}
+				h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, Idempotency-Key, Content-Digest, Accept")
+				h.Set("Access-Control-Max-Age", "600")
+				h.Add("Vary", "Access-Control-Request-Method")
+				h.Add("Vary", "Access-Control-Request-Headers")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+type rateWindow struct {
+	start time.Time
+	count int
+}
+
+// CourseSearchRateLimit is a process-local fallback for deployments where the
+// edge rate limit is absent. A non-positive limit disables it.
+func CourseSearchRateLimit(perMinute int) func(http.Handler) http.Handler {
+	var mu sync.Mutex
+	windows := map[string]rateWindow{}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if perMinute <= 0 || r.Method != http.MethodPost || r.URL.Path != "/api/v1/courses/search" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			key := ClientIP(r.Context())
+			if key == "" {
+				key = r.RemoteAddr
+			}
+			now := time.Now()
+			mu.Lock()
+			window := windows[key]
+			if window.start.IsZero() || now.Sub(window.start) >= time.Minute {
+				window = rateWindow{start: now}
+			}
+			window.count++
+			windows[key] = window
+			if len(windows) > 10000 {
+				for k, value := range windows {
+					if now.Sub(value.start) >= time.Minute {
+						delete(windows, k)
+					}
+				}
+			}
+			limited := window.count > perMinute
+			retryAfter := int(time.Until(window.start.Add(time.Minute)).Seconds()) + 1
+			mu.Unlock()
+			if limited {
+				w.Header().Set("Retry-After", strconv.Itoa(max(retryAfter, 1)))
+				WriteProblem(w, r, Problem(RateLimited, "Try again after the indicated delay."))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 type statusRecorder struct {

@@ -22,6 +22,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -35,12 +37,13 @@ import (
 )
 
 type migration struct {
-	version string
-	name    string
-	up      string
-	down    string
-	upTx    bool
-	downTx  bool
+	version  string
+	name     string
+	checksum string
+	up       string
+	down     string
+	upTx     bool
+	downTx   bool
 }
 
 var fileName = regexp.MustCompile(`^(\d{14})_(.+)\.sql$`)
@@ -58,9 +61,15 @@ func main() {
 
 	switch os.Args[1] {
 	case "create", "drop":
+		if os.Args[1] == "drop" && os.Getenv("APP_ENV") != "development" {
+			fail(errors.New("migrate drop is allowed only when APP_ENV=development"))
+		}
 		fail(createOrDrop(ctx, dsn, os.Args[1]))
 		return
 	case "seed":
+		if os.Getenv("APP_ENV") != "development" {
+			fail(errors.New("migrate seed is allowed only when APP_ENV=development"))
+		}
 		b, err := os.ReadFile(filepath.Join("db", "seed", "demo.sql"))
 		fail(err)
 		conn, err := pgx.Connect(ctx, dsn)
@@ -87,15 +96,25 @@ func main() {
 	conn, err := pgx.Connect(ctx, dsn)
 	fail(err)
 	defer conn.Close(ctx)
-	_, err = conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version varchar(128) PRIMARY KEY)`)
+	if os.Args[1] == "up" || os.Args[1] == "down" {
+		_, err = conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended('commons-api-migrations', 0))`)
+		fail(err)
+		defer func() {
+			_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtextextended('commons-api-migrations', 0))`)
+		}()
+	}
+	_, err = conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version varchar(128) PRIMARY KEY, checksum text)`)
 	fail(err)
-	applied := map[string]bool{}
-	rows, err := conn.Query(ctx, `SELECT version FROM schema_migrations`)
+	_, err = conn.Exec(ctx, `ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text`)
+	fail(err)
+	applied := map[string]*string{}
+	rows, err := conn.Query(ctx, `SELECT version, checksum FROM schema_migrations`)
 	fail(err)
 	for rows.Next() {
 		var v string
-		fail(rows.Scan(&v))
-		applied[v] = true
+		var checksum *string
+		fail(rows.Scan(&v, &checksum))
+		applied[v] = checksum
 	}
 	fail(rows.Err())
 
@@ -103,7 +122,7 @@ func main() {
 	case "status":
 		for _, m := range migs {
 			mark := "[ ]"
-			if applied[m.version] {
+			if _, ok := applied[m.version]; ok {
 				mark = "[X]"
 			}
 			fmt.Printf("%s %s_%s\n", mark, m.version, m.name)
@@ -111,12 +130,22 @@ func main() {
 	case "up":
 		n := 0
 		for _, m := range migs {
-			if applied[m.version] {
+			checksum, ok := applied[m.version]
+			if ok {
+				if checksum != nil && *checksum != m.checksum {
+					fail(fmt.Errorf("migration %s_%s checksum changed; restore the applied file or use a new migration", m.version, m.name))
+				}
+				if checksum == nil {
+					// Adopt databases created by older versions of this tool. The
+					// file is checked against this baseline on every later run.
+					_, err := conn.Exec(ctx, `UPDATE schema_migrations SET checksum=$2 WHERE version=$1 AND checksum IS NULL`, m.version, m.checksum)
+					fail(err)
+				}
 				continue
 			}
 			fmt.Printf("Applying: %s_%s\n", m.version, m.name)
 			fail(run(ctx, conn, m.up, m.upTx, func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, m.version)
+				_, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)`, m.version, m.checksum)
 				return err
 			}))
 			n++
@@ -125,8 +154,11 @@ func main() {
 	case "down":
 		for i := len(migs) - 1; i >= 0; i-- {
 			m := migs[i]
-			if !applied[m.version] {
+			if _, ok := applied[m.version]; !ok {
 				continue
+			}
+			if checksum := applied[m.version]; checksum != nil && *checksum != m.checksum {
+				fail(fmt.Errorf("migration %s_%s checksum changed; restore the applied file or use a new migration", m.version, m.name))
 			}
 			fmt.Printf("Rolling back: %s_%s\n", m.version, m.name)
 			fail(run(ctx, conn, m.down, m.downTx, func(tx pgx.Tx) error {
@@ -197,6 +229,8 @@ func load(dirs []string) ([]migration, error) {
 				return nil, fmt.Errorf("%s: %w", e.Name(), err)
 			}
 			mig.version, mig.name = m[1], m[2]
+			sum := sha256.Sum256(b)
+			mig.checksum = hex.EncodeToString(sum[:])
 			out = append(out, mig)
 		}
 	}
