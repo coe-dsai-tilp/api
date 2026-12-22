@@ -20,7 +20,7 @@ INSERT INTO platform_setting (key, value) VALUES
      "notice_version": "https://github.com/coe-dsai-tilp/commons/blob/demo/notices/marketing.md",
      "notice_sha256": "aa11bb22cc33dd44ee55ff6600778899aa11bb22cc33dd44ee55ff6600778899"}
   ]')
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+ON CONFLICT (key) DO NOTHING;
 
 INSERT INTO org (id, name, kind, external_ref) VALUES
   ('0e000000-0000-4000-8000-000000000001', 'Indian Institute of Example', 'hei', 'AISHE-U-0123'),

@@ -51,7 +51,8 @@ func (h *Handlers) RequestErasure(w http.ResponseWriter, r *http.Request) error 
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE app_user
-			   SET status = 'erasure_pending'
+			   SET status = 'erasure_pending',
+			       meta = meta || jsonb_build_object('erasure_from', status)
 			 WHERE id = $1`, cur.ID); err != nil {
 			return err
 		}

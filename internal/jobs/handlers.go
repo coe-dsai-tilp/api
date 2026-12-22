@@ -7,7 +7,9 @@ import (
 
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/authz"
+	"github.com/coe-dsai-tilp/api/internal/catalogue"
 	"github.com/coe-dsai-tilp/api/internal/db"
+	"github.com/coe-dsai-tilp/api/internal/identity"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
@@ -19,6 +21,9 @@ func (h *Handlers) Get(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	id := r.PathValue("id")
 	caller := auth.Caller(ctx).User
+	if !catalogue.IsUUID(id) {
+		return web.Problem(web.NotFound, "No such job.")
+	}
 	j, err := Get(ctx, h.Pool, id)
 	if db.NotFound(err) {
 		return web.Problem(web.NotFound, "No such job.")
@@ -30,6 +35,10 @@ func (h *Handlers) Get(w http.ResponseWriter, r *http.Request) error {
 		return web.Problem(web.NotFound, "No such job.")
 	}
 	allowed := j.CreatedBy != nil && j.CreatedBy.ID == caller.ID
+	// A suspended or erasure_pending User may follow only their erasure Job.
+	if caller.Status != identity.Active && !(allowed && j.Kind == UserErasure) {
+		return web.Problem(web.UserSuspended, "The account is suspended.")
+	}
 	if !allowed && j.Run != nil {
 		var courseID, orgID string
 		if err := h.Pool.QueryRow(ctx, `SELECT course_id, org_id FROM run WHERE id=$1`, j.Run.ID).Scan(&courseID, &orgID); err != nil {

@@ -19,10 +19,14 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/authz"
 	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/ist"
+	"github.com/coe-dsai-tilp/api/internal/settings"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
-var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$`)
+var slugPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+
+// fixedReserved is the minimum list of api.md section 1.
+var fixedReserved = []string{"search", "new", "me", "admin", "api", "runs", "items", "settings", "courses", "orgs"}
 
 func isNullJSON(b json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(b), []byte("null"))
@@ -137,6 +141,14 @@ func (h *Handlers) PatchOrg(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if !ok {
+		// Orgs are public, so an existing one is not hidden.
+		var exists bool
+		if err := h.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM org WHERE id = $1)`, id).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return web.Problem(web.Forbidden, "You may not change this org.")
+		}
 		return web.Problem(web.NotFound, "No such org.")
 	}
 
@@ -151,13 +163,6 @@ func (h *Handlers) PatchOrg(w http.ResponseWriter, r *http.Request) error {
 		p := "/" + k
 		switch k {
 		case "name":
-			var s string
-			if isNullJSON(v) || json.Unmarshal(v, &s) != nil || strings.TrimSpace(s) == "" {
-				errs = append(errs, web.FieldError{Pointer: p, Message: "Must be a non-empty string."})
-				continue
-			}
-			set[k] = strings.TrimSpace(s)
-		case "kind":
 			var s string
 			if isNullJSON(v) || json.Unmarshal(v, &s) != nil || strings.TrimSpace(s) == "" {
 				errs = append(errs, web.FieldError{Pointer: p, Message: "Must be a non-empty string."})
@@ -208,7 +213,7 @@ func (h *Handlers) PatchOrg(w http.ResponseWriter, r *http.Request) error {
 		cols := []string{}
 		args := []any{out.ID}
 		fields := []string{}
-		for _, k := range []string{"name", "kind", "external_ref"} {
+		for _, k := range []string{"name", "external_ref"} {
 			if v, ok := set[k]; ok {
 				args = append(args, v)
 				cols = append(cols, k+" = $"+strconv.Itoa(len(args)))
@@ -272,8 +277,17 @@ func (h *Handlers) CreateCourse(w http.ResponseWriter, r *http.Request) error {
 	slug := strings.TrimSpace(req.Slug)
 	title := strings.TrimSpace(req.Title)
 	var errs []web.FieldError
-	if !slugPattern.MatchString(slug) {
-		errs = append(errs, web.FieldError{Pointer: "/slug", Message: "Lowercase letters, digits, and hyphens (3 to 64 characters)."})
+	var reserved []string
+	raw, err := settings.Raw(ctx, h.Pool, "reserved_slugs")
+	if err != nil {
+		return err
+	}
+	_ = json.Unmarshal(raw, &reserved)
+	switch {
+	case !slugPattern.MatchString(slug) || len(slug) < 3 || len(slug) > 40:
+		errs = append(errs, web.FieldError{Pointer: "/slug", Message: "3 to 40 lowercase letters, digits and hyphens, starting with a letter."})
+	case slices.Contains(fixedReserved, slug) || slices.Contains(reserved, slug):
+		errs = append(errs, web.FieldError{Pointer: "/slug", Message: "This slug is reserved."})
 	}
 	if title == "" {
 		errs = append(errs, web.FieldError{Pointer: "/title", Message: "Required."})
@@ -371,13 +385,6 @@ func (h *Handlers) PatchCourse(w http.ResponseWriter, r *http.Request) error {
 	for k, v := range patch {
 		p := "/" + k
 		switch k {
-		case "slug":
-			var s string
-			if isNullJSON(v) || json.Unmarshal(v, &s) != nil || !slugPattern.MatchString(strings.TrimSpace(s)) {
-				errs = append(errs, web.FieldError{Pointer: p, Message: "Lowercase letters, digits, and hyphens (3 to 64 characters)."})
-				continue
-			}
-			set[k] = strings.TrimSpace(s)
 		case "title":
 			var s string
 			if isNullJSON(v) || json.Unmarshal(v, &s) != nil || strings.TrimSpace(s) == "" {
@@ -429,6 +436,13 @@ func (h *Handlers) PatchCourse(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if !ok {
+			visible, err := CourseVisible(ctx, tx, caller.ID, &Course{ID: cur.ID, OrgID: cur.Org.ID})
+			if err != nil {
+				return err
+			}
+			if visible {
+				return web.Problem(web.Forbidden, "You may not change this course.")
+			}
 			return web.Problem(web.NotFound, "No such course.")
 		}
 		if err := web.CheckIfMatch(r, web.ETag(cur.ID, cur.updatedAt)); err != nil {
@@ -437,16 +451,6 @@ func (h *Handlers) PatchCourse(w http.ResponseWriter, r *http.Request) error {
 		if len(set) == 0 {
 			c = cur
 			return nil
-		}
-
-		if newSlug, ok := set["slug"].(string); ok && newSlug != cur.Slug {
-			var taken bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM course WHERE slug = $1 AND id <> $2)`, newSlug, cur.ID).Scan(&taken); err != nil {
-				return err
-			}
-			if taken {
-				return web.InvalidField("/slug", "This slug is already in use.")
-			}
 		}
 
 		if m, ok := set["meta"].(map[string]any); ok {
@@ -461,7 +465,7 @@ func (h *Handlers) PatchCourse(w http.ResponseWriter, r *http.Request) error {
 		cols := []string{}
 		args := []any{cur.ID}
 		fields := []string{}
-		for _, k := range []string{"slug", "title", "summary", "meta"} {
+		for _, k := range []string{"title", "summary", "meta"} {
 			if v, ok := set[k]; ok {
 				args = append(args, v)
 				if k == "meta" {

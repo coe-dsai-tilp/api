@@ -22,7 +22,76 @@ type consentJSON struct {
 	NoticeVersion string   `json:"notice_version"`
 	NoticeSHA256  string   `json:"notice_sha256"`
 	Source        string   `json:"source"`
+	RecordedAt    ist.Time `json:"recorded_at"`
+	GivenBy       *userRef `json:"given_by"`
 	CreatedAt     ist.Time `json:"created_at"`
+}
+
+type userRef struct {
+	ID string `json:"id"`
+}
+
+type noticeRef struct {
+	NoticeVersion string `json:"notice_version"`
+	NoticeSHA256  string `json:"notice_sha256"`
+}
+
+// consentState is the current state of one purpose (api.md section 3).
+type consentState struct {
+	Purpose       string     `json:"purpose"`
+	Required      bool       `json:"required"`
+	Granted       bool       `json:"granted"`
+	RecordedAt    ist.Time   `json:"recorded_at"`
+	NoticeVersion *string    `json:"notice_version"`
+	NoticeSHA256  *string    `json:"notice_sha256"`
+	CurrentNotice *noticeRef `json:"current_notice"`
+	NeedsConsent  bool       `json:"needs_consent"`
+}
+
+const consentSelect = `
+	SELECT id, purpose, action, notice_version, notice_sha256, source, recorded_at, given_by::text, created_at
+	  FROM consent`
+
+func scanConsent(row pgx.Row) (consentJSON, time.Time, error) {
+	var c consentJSON
+	var recorded, created time.Time
+	var by *string
+	err := row.Scan(&c.ID, &c.Purpose, &c.Action, &c.NoticeVersion, &c.NoticeSHA256, &c.Source, &recorded, &by, &created)
+	if by != nil {
+		c.GivenBy = &userRef{ID: *by}
+	}
+	c.RecordedAt, c.CreatedAt = ist.Of(recorded), ist.Of(created)
+	return c, recorded, err
+}
+
+// consentStates has one entry per purpose. With several languages, the
+// current notice is the one in the language last recorded, else the first.
+func consentStates(offered []settings.ConsentNotice, latest map[string]consentJSON) []consentState {
+	out := []consentState{}
+	for _, purpose := range []string{"platform_use", "marketing"} {
+		st := consentState{Purpose: purpose}
+		row, has := latest[purpose]
+		current := false
+		for _, n := range offered {
+			if n.Purpose != purpose {
+				continue
+			}
+			match := has && n.NoticeVersion == row.NoticeVersion && n.NoticeSHA256 == row.NoticeSHA256
+			current = current || match
+			st.Required = st.Required || n.Required
+			if st.CurrentNotice == nil || match {
+				st.CurrentNotice = &noticeRef{n.NoticeVersion, n.NoticeSHA256}
+			}
+		}
+		if has {
+			st.Granted = row.Action == "grant"
+			st.RecordedAt = row.RecordedAt
+			st.NoticeVersion, st.NoticeSHA256 = &row.NoticeVersion, &row.NoticeSHA256
+			st.NeedsConsent = st.Granted && st.CurrentNotice != nil && !current
+		}
+		out = append(out, st)
+	}
+	return out
 }
 
 // ListConsents is GET /users/me/consents (api.md section 5.1):
@@ -40,27 +109,28 @@ func (h *Handlers) ListConsents(w http.ResponseWriter, r *http.Request) error {
 
 	// 1. Current state per purpose (latest row per purpose), always whole.
 	stateRows, err := h.Pool.Query(ctx, `
-		SELECT DISTINCT ON (purpose)
-		       id, purpose, action, notice_version, notice_sha256, source, created_at
+		SELECT DISTINCT ON (purpose) id, purpose, action, notice_version, notice_sha256, source, recorded_at, given_by::text, created_at
 		  FROM consent
 		 WHERE user_id = $1
-		 ORDER BY purpose, created_at DESC, id DESC`, caller.User.ID)
+		 ORDER BY purpose, recorded_at DESC, id DESC`, caller.User.ID)
 	if err != nil {
 		return err
 	}
 	defer stateRows.Close()
 
-	state := map[string]consentJSON{}
+	latest := map[string]consentJSON{}
 	for stateRows.Next() {
-		var c consentJSON
-		var created time.Time
-		if err := stateRows.Scan(&c.ID, &c.Purpose, &c.Action, &c.NoticeVersion, &c.NoticeSHA256, &c.Source, &created); err != nil {
+		c, _, err := scanConsent(stateRows)
+		if err != nil {
 			return err
 		}
-		c.CreatedAt = ist.Of(created)
-		state[c.Purpose] = c
+		latest[c.Purpose] = c
 	}
 	if err := stateRows.Err(); err != nil {
+		return err
+	}
+	offered, err := settings.ConsentNotices(ctx, h.Pool)
+	if err != nil {
 		return err
 	}
 
@@ -71,22 +141,17 @@ func (h *Handlers) ListConsents(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return web.InvalidField("?cursor", "The cursor is not valid for this list. Start again from the first page.")
 		}
-		rows, err = h.Pool.Query(ctx, `
-			SELECT id, purpose, action, notice_version, notice_sha256, source, created_at
-			  FROM consent
-			 WHERE user_id = $1
-			   AND (created_at, id) < ($2, $3)
-			 ORDER BY created_at DESC, id DESC
+		rows, err = h.Pool.Query(ctx, consentSelect+`
+			 WHERE user_id = $1 AND (recorded_at, id) < ($2, $3)
+			 ORDER BY recorded_at DESC, id DESC
 			 LIMIT $4`, caller.User.ID, curTime, pg.After[1], pg.Limit+1)
 		if err != nil {
 			return err
 		}
 	} else {
-		rows, err = h.Pool.Query(ctx, `
-			SELECT id, purpose, action, notice_version, notice_sha256, source, created_at
-			  FROM consent
+		rows, err = h.Pool.Query(ctx, consentSelect+`
 			 WHERE user_id = $1
-			 ORDER BY created_at DESC, id DESC
+			 ORDER BY recorded_at DESC, id DESC
 			 LIMIT $2`, caller.User.ID, pg.Limit+1)
 		if err != nil {
 			return err
@@ -100,14 +165,11 @@ func (h *Handlers) ListConsents(w http.ResponseWriter, r *http.Request) error {
 	}
 	items := []consentRow{}
 	for rows.Next() {
-		var cr consentRow
-		var created time.Time
-		if err := rows.Scan(&cr.ID, &cr.Purpose, &cr.Action, &cr.NoticeVersion, &cr.NoticeSHA256, &cr.Source, &created); err != nil {
+		c, recorded, err := scanConsent(rows)
+		if err != nil {
 			return err
 		}
-		cr.sortTime = created
-		cr.CreatedAt = ist.Of(created)
-		items = append(items, cr)
+		items = append(items, consentRow{c, recorded})
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -124,7 +186,7 @@ func (h *Handlers) ListConsents(w http.ResponseWriter, r *http.Request) error {
 
 	w.Header().Set("Cache-Control", "no-store")
 	return web.WriteJSON(w, http.StatusOK, map[string]any{
-		"state":       state,
+		"state":       consentStates(offered, latest),
 		"items":       result,
 		"next_cursor": out.NextCursor,
 	})
@@ -167,16 +229,15 @@ func (h *Handlers) CreateConsent(w http.ResponseWriter, r *http.Request) error {
 	var out consentJSON
 	source := consentSource(caller.Claims.ClientID)
 	err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
-		var created time.Time
-		if err := tx.QueryRow(ctx, `
+		var err error
+		out, _, err = scanConsent(tx.QueryRow(ctx, `
 			INSERT INTO consent (user_id, notice_version, notice_sha256, purpose, action, source)
 			VALUES ($1, $2, $3, $4, $5, $6)
-			RETURNING id, purpose, action, notice_version, notice_sha256, source, created_at`,
-			caller.User.ID, req.NoticeVersion, req.NoticeSHA256, req.Purpose, req.Action, source,
-		).Scan(&out.ID, &out.Purpose, &out.Action, &out.NoticeVersion, &out.NoticeSHA256, &out.Source, &created); err != nil {
+			RETURNING id, purpose, action, notice_version, notice_sha256, source, recorded_at, given_by::text, created_at`,
+			caller.User.ID, req.NoticeVersion, req.NoticeSHA256, req.Purpose, req.Action, source))
+		if err != nil {
 			return err
 		}
-		out.CreatedAt = ist.Of(created)
 
 		return audit.Write(ctx, tx, audit.Event{
 			Actor:      caller.User.ID,

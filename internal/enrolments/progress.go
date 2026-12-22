@@ -86,6 +86,16 @@ func (h *Handlers) ProgressList(w http.ResponseWriter, r *http.Request) error {
 	return web.WriteJSON(w, http.StatusOK, web.Finish(h.Pager, pg, out, func(p *progressJSON) []string { return []string{p.ItemID} }))
 }
 
+// openRun is the Run, unless it is suspended: then 404 to all but staff, and
+// no new progress from anyone (api.md flow 5).
+func openRun(ctx context.Context, q db.Q, userID, runID string) (*catalogue.Run, error) {
+	run, err := catalogue.VisibleRun(ctx, q, userID, runID, false)
+	if err == nil && run.Status == "suspended" {
+		return nil, web.Problem(web.InvalidTransition, "The run is suspended.")
+	}
+	return run, err
+}
+
 type progressRequest struct {
 	State        string `json:"state"`
 	LastPosition *int   `json:"last_position"`
@@ -177,7 +187,7 @@ func (h *Handlers) ProgressPut(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		run, err := catalogue.FindRun(ctx, tx, runID, false)
+		run, err := openRun(ctx, tx, caller.ID, runID)
 		if err != nil {
 			return err
 		}
@@ -274,6 +284,13 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) error {
 		}
 		if status != "enrolled" {
 			return web.Problem(web.InvalidTransition, "Only an enrolled learner can complete this enrolment.")
+		}
+		var runRef string
+		if err := tx.QueryRow(ctx, `SELECT run_id::text FROM enrolment WHERE id=$1`, e.ID).Scan(&runRef); err != nil {
+			return err
+		}
+		if _, err := openRun(ctx, tx, caller.ID, runRef); err != nil {
+			return err
 		}
 		if req.MarkItemsDone {
 			_, rev, err := currentRevision(ctx, tx, e.ID)

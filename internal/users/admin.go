@@ -32,11 +32,11 @@ func hasAnyRoleGrantPerm(ctx context.Context, q db.Q, userID string) (bool, erro
 			SELECT 1
 			  FROM role_grant g
 			  JOIN role r ON r.id = g.role_id
-			  CROSS JOIN unnest(r.permissions) AS p
+			 CROSS JOIN LATERAL jsonb_array_elements_text(r.permissions) AS p(name)
 			 WHERE g.user_id = $1
 			   AND g.valid_from <= now()
 			   AND (g.valid_to IS NULL OR now() < g.valid_to)
-			   AND (p = 'user.read' OR p LIKE 'role.grant:%')
+			   AND (p.name = 'user.read' OR p.name LIKE 'role.grant:%')
 		)`, userID).Scan(&ok)
 	return ok, err
 }
@@ -77,7 +77,7 @@ func (h *Handlers) GetUser(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return h.writeUser(w, r, u)
+	return h.writeOtherUser(w, r, u)
 }
 
 type searchUsersReq struct {
@@ -191,12 +191,20 @@ func (h *Handlers) LookupUsers(w http.ResponseWriter, r *http.Request) error {
 				  FROM app_user
 				 WHERE id = ANY($1::uuid[])`, ids)
 		} else {
+			// "Can read a grant that names them": the caller's own, or one
+			// at a scope where the caller holds role.read.
 			rows, err = tx.Query(ctx, `
-				SELECT DISTINCT u.id, u.display_name, NULL::text
+				SELECT u.id, u.display_name, NULL::text
 				  FROM app_user u
-				  JOIN role_grant g ON g.user_id = u.id
 				 WHERE u.id = ANY($1::uuid[])
-				   AND (u.id = $2 OR g.valid_from <= now())`, ids, caller.User.ID)
+				   AND (u.id = $2 OR EXISTS (
+				     SELECT 1 FROM role_grant g
+				       LEFT JOIN run ru ON g.scope_type = 'run' AND ru.id = g.scope_id
+				       LEFT JOIN course c ON c.id = CASE g.scope_type WHEN 'course' THEN g.scope_id ELSE ru.course_id END
+				      WHERE g.user_id = u.id
+				        AND access_check($2, 'role.read', ARRAY['run', 'course', 'org', 'platform'],
+				          ARRAY[ru.id, c.id, CASE g.scope_type WHEN 'org' THEN g.scope_id ELSE c.org_id END, NULL]::uuid[])))`,
+				ids, caller.User.ID)
 		}
 		if err != nil {
 			return err
@@ -214,12 +222,14 @@ func (h *Handlers) LookupUsers(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 
+		returned := make([]string, len(items))
+		for i, it := range items {
+			returned[i] = it.ID
+		}
 		return audit.Write(ctx, tx, audit.Event{
-			Actor:      caller.User.ID,
-			Action:     "user.read",
-			ObjectType: "user",
-			ObjectID:   caller.User.ID,
-			Detail:     map[string]any{"ids": ids, "via": "lookup"},
+			Actor:  caller.User.ID,
+			Action: "user.read",
+			Detail: map[string]any{"ids": returned, "via": "lookup"},
 		})
 	})
 	if err != nil {
@@ -278,6 +288,13 @@ func (h *Handlers) setUserStatus(w http.ResponseWriter, r *http.Request, fromSta
 		if err != nil {
 			return err
 		}
+		text := "Your account was suspended."
+		if toStatus == identity.Active {
+			text = "Your account is active again."
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO notice (user_id, kind, text) VALUES ($1, 'account', $2)`, u.ID, text); err != nil {
+			return err
+		}
 		return audit.Write(ctx, tx, audit.Event{
 			Actor:      caller.User.ID,
 			Action:     action,
@@ -289,7 +306,7 @@ func (h *Handlers) setUserStatus(w http.ResponseWriter, r *http.Request, fromSta
 	if err != nil {
 		return err
 	}
-	return h.writeUser(w, r, u)
+	return h.writeOtherUser(w, r, u)
 }
 
 // SuspendUser is POST /users/{id}/suspend (api.md section 5.1).
@@ -412,6 +429,10 @@ func (h *Handlers) IdentityCorrection(w http.ResponseWriter, r *http.Request) er
 		}
 		slices.Sort(fields)
 
+		// The identity triggers refuse locked fields unless this is set.
+		if _, err := tx.Exec(ctx, `SET LOCAL commons.identity_override = 'on'`); err != nil {
+			return err
+		}
 		sql := "UPDATE app_user SET " + strings.Join(cols, ", ") + " WHERE id = $1 RETURNING id"
 		u, err = scanUpdated(ctx, tx, tx.QueryRow(ctx, sql, args...))
 		if err != nil {
@@ -438,7 +459,7 @@ func (h *Handlers) IdentityCorrection(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	return h.writeUser(w, r, u)
+	return h.writeOtherUser(w, r, u)
 }
 
 func itoa(n int) string {

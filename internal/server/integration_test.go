@@ -369,6 +369,9 @@ func TestProgressAndCompletion(t *testing.T) {
 	r := e.do("POST", "/runs/"+run+"/enrolments", user, "", "")
 	e.expect(r, 201, "")
 	eid := r.body["id"].(string)
+	// The fixture Run starts in 5 days; items open from its start (flow 3).
+	e.exec(`UPDATE run SET starts_at = now() - interval '1 hour'
+		WHERE id = (SELECT run_id FROM enrolment WHERE id = $1)`, eid)
 	item := run + "-01"
 	path := "/enrolments/" + eid + "/progress/" + item
 	e.expect(e.do("PUT", path, user, "application/json", `{"state":"in_progress","last_position":17}`), 200, "")

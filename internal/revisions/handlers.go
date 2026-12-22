@@ -324,7 +324,20 @@ func (h *Handlers) appendSchedule(w http.ResponseWriter, r *http.Request, run *c
 				return web.InvalidField("/schedule/"+id+"/ends_at", "ends_at must be after starts_at.")
 			}
 		}
-		schedule, _ := json.Marshal(req.Schedule)
+		// api.md: only the entries given are replaced; the rest are copied.
+		merged := map[string]json.RawMessage{}
+		if old := obj["schedule"]; len(old) > 0 {
+			if err := json.Unmarshal(old, &merged); err != nil {
+				return err
+			}
+		}
+		if merged == nil {
+			merged = map[string]json.RawMessage{}
+		}
+		for id, entry := range req.Schedule {
+			merged[id], _ = json.Marshal(entry)
+		}
+		schedule, _ := json.Marshal(merged)
 		obj["schedule"] = schedule
 		revNo = len(all) + 1
 		now, _ := json.Marshal(ist.Of(ist.Now()))

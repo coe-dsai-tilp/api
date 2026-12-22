@@ -42,6 +42,19 @@ func (h *Handlers) writeUser(w http.ResponseWriter, r *http.Request, u *identity
 	return web.WriteJSON(w, http.StatusOK, body)
 }
 
+// writeOtherUser is writeUser for another User: api.md section 3 leaves out
+// notices and onboarding.consent_notices.
+func (h *Handlers) writeOtherUser(w http.ResponseWriter, r *http.Request, u *identity.User) error {
+	body, err := render(r.Context(), h.Pool, u)
+	if err != nil {
+		return err
+	}
+	body.Notices, body.Onboarding.ConsentNotices = nil, nil
+	w.Header().Set("ETag", web.ETag(u.ID, u.UpdatedAt))
+	w.Header().Set("Cache-Control", "no-store")
+	return web.WriteJSON(w, http.StatusOK, body)
+}
+
 // GetMe is GET /users/me: profile, grants, on-boarding state, notices.
 func (h *Handlers) GetMe(w http.ResponseWriter, r *http.Request) error {
 	return h.writeUser(w, r, auth.Caller(r.Context()).User)
@@ -284,6 +297,10 @@ func (h *Handlers) PatchMe(w http.ResponseWriter, r *http.Request) error {
 				errs = append(errs, web.FieldError{Pointer: p, Message: "Must be an object."})
 				continue
 			}
+			if _, ok := m["erasure_from"]; ok {
+				errs = append(errs, web.FieldError{Pointer: p + "/erasure_from", Message: "Written by the server."})
+				continue
+			}
 			set[k] = mergePatch(caller.User.Meta, m)
 		case k == "date_of_birth":
 			var s string
@@ -310,6 +327,10 @@ func (h *Handlers) PatchMe(w http.ResponseWriter, r *http.Request) error {
 			set[k] = s
 		case k == "guardian_email":
 			if isNull(v) {
+				if caller.User.IsMinor != nil && *caller.User.IsMinor {
+					errs = append(errs, web.FieldError{Pointer: p, Message: "Required for a learner under 18."})
+					continue
+				}
 				set[k] = nil
 				continue
 			}

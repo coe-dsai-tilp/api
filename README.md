@@ -20,7 +20,7 @@ merge; `master` is a separate history and is not included here.
 | Times | IST (Asia/Kolkata), `ist.Time` in JSON |
 | Pagination | Signed cursors (`CURSOR_SECRET`); `limit`/`cursor` query or body parameters on list/search calls |
 | Retries | POSTs marked `*` below honour `Idempotency-Key` (`internal/idempotency`) |
-| Auth | Bearer tokens verified against the issuer (`OIDC_*`), or unsigned `dev:<name>` tokens when `DEV_AUTH=1` (local only, refused in production) |
+| Auth | Bearer tokens verified against the issuer (`OIDC_*`), or unsigned `dev:<name>` tokens when `DEV_AUTH=1` (local only, refused unless `APP_ENV=development`) |
 | Access | `access_check()` in the database over the scope chain Run → Course → Org → platform; permission names (e.g. `run.write`), never role names, in handlers |
 | Audit | An `AuditEvent` is written on every write |
 | Jobs | Endpoints that start work insert a queued `job` row in their own transaction; workers are separate services and pick jobs up |
@@ -178,7 +178,7 @@ Reading is decided by the flow-3 decision table in `internal/access`
 | `DATABASE_URL` | PostgreSQL connection URL (required) | — |
 | `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JWKS_URL` | Token verification (all three, or none) | — |
 | `DEV_AUTH=1` | Accept unsigned `dev:<name>` tokens (local only) | off |
-| `APP_ENV` | `production` refuses `DEV_AUTH=1` | `development` |
+| `APP_ENV` | Any value but `development` refuses `DEV_AUTH=1` | `development` |
 | `CURSOR_SECRET` | Signs pagination cursors (≥32 chars) | random per start |
 | `CONTENT_TOKEN_SECRET` | Signs content start tokens (≥32 chars) | random per start |
 | `CONTENT_BASE_URL` | Gated content host origin | `http://localhost:8081` |

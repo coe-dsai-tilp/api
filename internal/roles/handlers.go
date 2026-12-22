@@ -4,13 +4,16 @@ package roles
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/coe-dsai-tilp/api/internal/audit"
@@ -202,6 +205,11 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
+	// api.md flow 4: learner is granted at Run scope only.
+	if slices.Contains(req.Roles, "learner") && req.Scope.Type != "run" {
+		return web.InvalidField("/scope/type", "learner is granted at Run scope only.")
+	}
+
 	// All or nothing permission check: role.grant:<role> at a containing scope.
 	for _, roleName := range req.Roles {
 		ok, err := authz.Allowed(ctx, h.Pool, caller.ID, "role.grant:"+roleName, chain)
@@ -239,6 +247,10 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 				VALUES ($1, $2, $3, $4::uuid, $5, $6, $7)
 				RETURNING id`, req.User, roleID, req.Scope.Type, scopeParam, validFrom, validTo, caller.ID,
 			).Scan(&grantID); err != nil {
+				var pe *pgconn.PgError
+				if errors.As(err, &pe) && pe.ConstraintName == "role_grant_user_id_fkey" {
+					return web.InvalidField("/user", "No such user.")
+				}
 				return err
 			}
 
@@ -248,31 +260,34 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 				if err := tx.QueryRow(ctx, `SELECT current_rev FROM run WHERE id = $1`, scopeID).Scan(&currentRev); err != nil {
 					return err
 				}
-				var existingID string
-				err := tx.QueryRow(ctx, `SELECT id FROM enrolment WHERE user_id = $1 AND run_id = $2 FOR UPDATE`, req.User, scopeID).Scan(&existingID)
+				var existingID, existingStatus string
+				err := tx.QueryRow(ctx, `SELECT id, status FROM enrolment WHERE user_id = $1 AND run_id = $2 FOR UPDATE`, req.User, scopeID).Scan(&existingID, &existingStatus)
+				if existingStatus == "enrolled" || existingStatus == "completed" {
+					return web.Problem(web.AlreadyEnrolled, "The user is already enrolled in this run.")
+				}
 				if db.NotFound(err) {
 					var eid string
 					if err := tx.QueryRow(ctx, `
 						INSERT INTO enrolment (user_id, run_id, joined_rev, status, source)
-						VALUES ($1, $2, $3, 'enrolled', 'grant') RETURNING id`,
+						VALUES ($1, $2, $3, 'enrolled', 'admin') RETURNING id`,
 						req.User, scopeID, currentRev).Scan(&eid); err != nil {
 						return err
 					}
 					if err := audit.Write(ctx, tx, audit.Event{
 						Actor: caller.ID, Action: "enrolment.create", ObjectType: "enrolment", ObjectID: eid,
-						OrgID: orgID, RunID: runIDForAudit, Detail: map[string]any{"source": "grant"},
+						OrgID: orgID, RunID: runIDForAudit, Detail: map[string]any{"source": "admin"},
 					}); err != nil {
 						return err
 					}
 				} else if err == nil {
 					if _, err := tx.Exec(ctx, `
-						UPDATE enrolment SET status = 'enrolled', enrolled_at = now(), joined_rev = $2, source = 'grant'
+						UPDATE enrolment SET status = 'enrolled', enrolled_at = now(), joined_rev = $2, source = 'admin'
 						 WHERE id = $1`, existingID, currentRev); err != nil {
 						return err
 					}
 					if err := audit.Write(ctx, tx, audit.Event{
 						Actor: caller.ID, Action: "enrolment.reactivate", ObjectType: "enrolment", ObjectID: existingID,
-						OrgID: orgID, RunID: runIDForAudit, Detail: map[string]any{"source": "grant"},
+						OrgID: orgID, RunID: runIDForAudit, Detail: map[string]any{"source": "admin"},
 					}); err != nil {
 						return err
 					}
@@ -331,13 +346,13 @@ func (h *Handlers) ListGrants(w http.ResponseWriter, r *http.Request) error {
 }
 
 type grantFilter struct {
-	User      string     `json:"user"`
-	Role      string     `json:"role"`
-	ScopeType string     `json:"scope_type"`
-	ScopeID   *string    `json:"scope_id"`
-	Active    *bool      `json:"active"`
-	ValidFrom *string    `json:"valid_from"`
-	ValidTo   *string    `json:"valid_to"`
+	User      string  `json:"user"`
+	Role      string  `json:"role"`
+	ScopeType string  `json:"scope_type"`
+	ScopeID   *string `json:"scope_id"`
+	Active    *bool   `json:"active"`
+	ValidFrom *string `json:"valid_from"`
+	ValidTo   *string `json:"valid_to"`
 }
 
 // SearchGrants is POST /role-grants/search (api.md section 5.2).
@@ -542,6 +557,14 @@ func (h *Handlers) EndGrant(w http.ResponseWriter, r *http.Request) error {
 			return web.Problem(web.NotFound, "No such role grant.")
 		}
 
+		var ended bool
+		if err := tx.QueryRow(ctx, `SELECT coalesce(valid_to <= now(), false) FROM role_grant WHERE id = $1 FOR UPDATE`, id).Scan(&ended); err != nil {
+			return err
+		}
+		if ended {
+			return web.Problem(web.InvalidTransition, "This grant has already ended.")
+		}
+
 		if _, err := tx.Exec(ctx, `
 			UPDATE role_grant SET valid_to = greatest(now(), valid_from)
 			 WHERE id = $1`, id); err != nil {
@@ -559,11 +582,11 @@ func (h *Handlers) EndGrant(w http.ResponseWriter, r *http.Request) error {
 			err := tx.QueryRow(ctx, `SELECT id, status FROM enrolment WHERE user_id = $1 AND run_id = $2 FOR UPDATE`,
 				g.User, scopeID).Scan(&eid, &status)
 			if err == nil && (status == "enrolled" || status == "completed") {
-				if _, err := tx.Exec(ctx, `UPDATE enrolment SET status = 'withdrawn' WHERE id = $1`, eid); err != nil {
+				if _, err := tx.Exec(ctx, `UPDATE enrolment SET status = 'removed' WHERE id = $1`, eid); err != nil {
 					return err
 				}
 				if err := audit.Write(ctx, tx, audit.Event{
-					Actor: caller.ID, Action: "enrolment.withdraw", ObjectType: "enrolment", ObjectID: eid,
+					Actor: caller.ID, Action: "enrolment.remove", ObjectType: "enrolment", ObjectID: eid,
 					OrgID: orgID, RunID: runIDForAudit, Detail: map[string]any{"from": status, "reason": reason},
 				}); err != nil {
 					return err
@@ -650,6 +673,37 @@ type roleReq struct {
 	Permissions []string `json:"permissions"`
 }
 
+var roleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// knownPermissions are those of the Role table in data-model.md, without
+// role.grant:<role>.
+var knownPermissions = strings.Fields(`
+	content.read content.read_enrolled preview.read attempt.create post.create post.read
+	certificate.read_own run.create run.write repo.read revision.append qb.write run.submit
+	run.approve run.reject run.takedown run.restore course.create course.update org.update
+	role.read role.update user.read user.suspend user.correct_identity setting.update audit.read
+	consent.read erasure.process incident.manage query.unbounded post.moderate report.handle
+	grievance.handle infraction.record note.create note.read`)
+
+// checkPermissions refuses unknown permission strings (api.md section 5.2).
+func checkPermissions(ctx context.Context, q db.Q, perms []string, self string) error {
+	for _, p := range perms {
+		ok := slices.Contains(knownPermissions, p)
+		if role, is := strings.CutPrefix(p, "role.grant:"); is {
+			ok = role == self
+			if !ok {
+				if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM role WHERE name = $1)`, role).Scan(&ok); err != nil {
+					return err
+				}
+			}
+		}
+		if !ok {
+			return web.InvalidField("/permissions", "Unknown permission: %s", p)
+		}
+	}
+	return nil
+}
+
 // CreateRole is POST /roles (api.md section 5.2). Requires role.update (platform).
 func (h *Handlers) CreateRole(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -668,14 +722,17 @@ func (h *Handlers) CreateRole(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		return web.InvalidField("/name", "Required.")
+	if !roleNamePattern.MatchString(name) {
+		return web.InvalidField("/name", "A lowercase letter, then letters, digits or underscores.")
 	}
 	if req.Permissions == nil {
 		req.Permissions = []string{}
 	}
 	slices.Sort(req.Permissions)
 	req.Permissions = slices.Compact(req.Permissions)
+	if err := checkPermissions(ctx, h.Pool, req.Permissions, name); err != nil {
+		return err
+	}
 
 	var rl roleJSON
 	err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
@@ -733,6 +790,9 @@ func (h *Handlers) PutRole(w http.ResponseWriter, r *http.Request) error {
 	}
 	slices.Sort(req.Permissions)
 	req.Permissions = slices.Compact(req.Permissions)
+	if err := checkPermissions(ctx, h.Pool, req.Permissions, name); err != nil {
+		return err
+	}
 
 	var rl roleJSON
 	err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {

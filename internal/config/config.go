@@ -86,8 +86,8 @@ func Load() (Config, []string, error) {
 		return c, nil, errors.New("no identity provider: set the OIDC_* variables, or DEV_AUTH=1 for a local demo")
 	}
 	if c.DevAuth {
-		if c.Env == "production" {
-			return c, nil, errors.New("DEV_AUTH=1 is refused when APP_ENV=production")
+		if c.Env != "development" {
+			return c, nil, errors.New("DEV_AUTH=1 is allowed only when APP_ENV=development")
 		}
 		warn = append(warn, "DEV_AUTH=1: unsigned dev tokens are accepted. Never use this in a deployment.")
 	}

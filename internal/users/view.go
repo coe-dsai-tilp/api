@@ -26,7 +26,7 @@ type userJSON struct {
 	Status        string         `json:"status"`
 	Onboarding    onboardingJSON `json:"onboarding"`
 	Grants        []grantJSON    `json:"grants"`
-	Notices       []noticeJSON   `json:"notices"`
+	Notices       []noticeJSON   `json:"notices,omitzero"`
 	Meta          map[string]any `json:"meta"`
 	CreatedAt     ist.Time       `json:"created_at"`
 	UpdatedAt     ist.Time       `json:"updated_at"`
@@ -37,7 +37,7 @@ type onboardingJSON struct {
 	FinishedAt       ist.Time                 `json:"finished_at"`
 	EndsAt           ist.Time                 `json:"ends_at"`
 	IdentityLockedAt ist.Time                 `json:"identity_locked_at"`
-	ConsentNotices   []settings.ConsentNotice `json:"consent_notices"`
+	ConsentNotices   []settings.ConsentNotice `json:"consent_notices,omitzero"`
 }
 
 type scopeJSON struct {

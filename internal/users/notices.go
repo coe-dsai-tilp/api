@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/coe-dsai-tilp/api/internal/auth"
+	"github.com/coe-dsai-tilp/api/internal/catalogue"
 	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/ist"
 	"github.com/coe-dsai-tilp/api/internal/web"
@@ -96,6 +97,9 @@ func (h *Handlers) MarkNoticeRead(w http.ResponseWriter, r *http.Request) error 
 	ctx := r.Context()
 	caller := auth.Caller(ctx)
 	noticeID := r.PathValue("id")
+	if !catalogue.IsUUID(noticeID) {
+		return web.Problem(web.NotFound, "Notice not found.")
+	}
 
 	err := db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
