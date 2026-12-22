@@ -74,6 +74,8 @@ type Run struct {
 	ApprovedAt       *time.Time
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	// What the current revision holds, for public_base.
+	hasItem, hasTeaser, hasPreview bool
 }
 
 // Short is the Run's short form, ccc-rrr.
@@ -103,7 +105,19 @@ const runSelect = `
 	       ru.starts_at, ru.ends_at, ru.enrol_opens_at, ru.enrol_closes_at, ru.capacity,
 	       ru.access_mode, ru.access_audience, ru.current_rev, ru.certificate_rules, ru.meta,
 	       ru.approved_by::text, ru.approved_at, ru.created_at, ru.updated_at,
-	       coalesce(ru.revisions -> (ru.current_rev - 1) ->> 's3_prefix', '')
+	       coalesce(ru.revisions -> (ru.current_rev - 1) ->> 's3_prefix', ''),
+	       -- Whether the current revision has, among items not hidden: any, a
+	       -- teaser, a preview item. An item with no manifest entry has no flags.
+	       (SELECT ARRAY[
+	                 coalesce(bool_or(m.flags ->> 'hidden' IS DISTINCT FROM 'true'), false),
+	                 coalesce(bool_or(m.flags ->> 'hidden' IS DISTINCT FROM 'true' AND m.flags ->> 'teaser' = 'true'), false),
+	                 coalesce(bool_or(m.flags ->> 'hidden' IS DISTINCT FROM 'true' AND m.flags ->> 'preview' = 'true'), false)]
+	          FROM jsonb_array_elements_text(ru.revisions -> (ru.current_rev - 1) -> 'item_ids') AS i(id)
+	          LEFT JOIN LATERAL (
+	                 SELECT x -> 'flags' AS flags
+	                   FROM jsonb_path_query(ru.revisions -> (ru.current_rev - 1), '$.manifest.items[*]') AS x
+	                  WHERE x ->> 'item_id' = i.id
+	                  LIMIT 1) m ON true)
 	  FROM run ru
 	  JOIN course c ON c.id = ru.course_id
 	  JOIN org o ON o.id = ru.org_id`
@@ -111,14 +125,16 @@ const runSelect = `
 func scanRun(row pgx.Row) (*Run, error) {
 	var r Run
 	var meta []byte
+	var holds []bool
 	err := row.Scan(&r.ID, &r.Code, &r.CourseID, &r.CourseCode, &r.CourseSlug, &r.CourseTitle,
 		&r.OrgID, &r.OrgName, &r.Name, &r.Status, &r.StartsAt, &r.EndsAt, &r.EnrolOpensAt,
 		&r.EnrolClosesAt, &r.Capacity, &r.AccessMode, &r.AccessAudience, &r.CurrentRev,
 		&r.CertificateRules, &meta, &r.ApprovedBy, &r.ApprovedAt, &r.CreatedAt, &r.UpdatedAt,
-		&r.S3Prefix)
+		&r.S3Prefix, &holds)
 	if err != nil {
 		return nil, err
 	}
+	r.hasItem, r.hasTeaser, r.hasPreview = holds[0], holds[1], holds[2]
 	if json.Unmarshal(meta, &r.Meta) != nil || r.Meta == nil {
 		r.Meta = map[string]any{}
 	}
@@ -264,6 +280,19 @@ func publicMeta(meta map[string]any) map[string]any {
 	return out
 }
 
+// publicCopyHolds applies the public copy table of flow 3: teaser items for
+// every Run, all items for open and audience all, and preview items too for
+// preview and audience all. Hidden items are never in it.
+func (r *Run) publicCopyHolds() bool {
+	if r.hasTeaser {
+		return true
+	}
+	if r.AccessAudience == nil || *r.AccessAudience != "all" {
+		return false
+	}
+	return r.AccessMode == "open" && r.hasItem || r.AccessMode == "preview" && r.hasPreview
+}
+
 // RenderRun renders a Run for a caller.
 func (rd Renderer) RenderRun(r *Run, v View) RunJSON {
 	out := RunJSON{
@@ -282,12 +311,9 @@ func (rd Renderer) RenderRun(r *Run, v View) RunJSON {
 		CurrentRev:     r.CurrentRev,
 		Meta:           publicMeta(r.Meta),
 	}
-	// A public copy exists for open or preview Runs with audience all
-	// (architecture.md, Public content path), once there is a revision and
-	// the Run is publicly visible.
-	if rd.PublicBaseURL != "" && r.CurrentRev != nil && isPublicStatus(r.Status) &&
-		(r.AccessMode == "open" || r.AccessMode == "preview") &&
-		r.AccessAudience != nil && *r.AccessAudience == "all" {
+	// public_base is returned only when the public copy holds something (api.md
+	// flow 3), once there is a revision and the Run is publicly visible.
+	if rd.PublicBaseURL != "" && r.CurrentRev != nil && isPublicStatus(r.Status) && r.publicCopyHolds() {
 		s := rd.PublicBaseURL + "/" + PublicPrefix(r.ID, *r.CurrentRev, r.S3Prefix)
 		out.PublicBase = &s
 	}
