@@ -65,6 +65,17 @@ against a fresh database built from it:
   and the API's own `api_idempotency` table (Core's `idempotency_key`
   has a different shape and is not used by this code).
 
+## Member C endpoints
+
+Merged from the `ekam` branch (and the local Member C work in progress):
+consents, notices and erasure (`internal/users/{consents,notices,erasure}.go`),
+user administration (`internal/users/admin.go`), roles and grants
+(`internal/roles/handlers.go`), and org/course writes
+(`internal/catalogue/writes.go`). Integration tests are in
+`internal/server/memberc_test.go`. The duplicate local implementations
+of the same endpoints that were in the pre-merge stash are preserved in
+that stash and in a backup outside the repo; they are not wired in.
+
 ## Verification
 
 - `go vet ./...` — passes.
