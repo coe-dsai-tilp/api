@@ -84,6 +84,12 @@ func New(d Deps) http.Handler {
 	route("GET "+v1+"/users/me/consents", auth.SignedIn, u.ListConsents)
 	route("POST "+v1+"/users/me/consents", auth.SignedIn, u.CreateConsent)
 	route("POST "+v1+"/users/me/erasure", auth.SignedIn, u.RequestErasure)
+	route("GET "+v1+"/users/{id}", auth.Onboarded, u.GetUser)
+	route("POST "+v1+"/users/search", auth.Onboarded, u.SearchUsers)
+	route("POST "+v1+"/users/lookup", auth.Onboarded, u.LookupUsers)
+	route("POST "+v1+"/users/{id}/suspend", auth.Onboarded, u.SuspendUser)
+	route("POST "+v1+"/users/{id}/unsuspend", auth.Onboarded, u.UnsuspendUser)
+	route("POST "+v1+"/users/{id}/identity-correction", auth.Onboarded, u.IdentityCorrection)
 
 	// 5.3 Orgs and courses. Public reads.
 	route("GET "+v1+"/orgs", auth.PublicRead, c.ListOrgs)
