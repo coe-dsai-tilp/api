@@ -83,6 +83,7 @@ func New(d Deps) http.Handler {
 	mux.Handle("GET "+v1+"/internal/gated-auth", internalHandlers.Service("content-host", internalHandlers.GatedAuth))
 	route("GET "+v1+"/users/me/consents", auth.SignedIn, u.ListConsents)
 	route("POST "+v1+"/users/me/consents", auth.SignedIn, u.CreateConsent)
+	route("POST "+v1+"/users/me/erasure", auth.SignedIn, u.RequestErasure)
 
 	// 5.3 Orgs and courses. Public reads.
 	route("GET "+v1+"/orgs", auth.PublicRead, c.ListOrgs)
