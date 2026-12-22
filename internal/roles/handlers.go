@@ -22,6 +22,7 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/catalogue"
 	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/ist"
+	"github.com/coe-dsai-tilp/api/internal/jobs"
 	"github.com/coe-dsai-tilp/api/internal/settings"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
@@ -251,6 +252,10 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 				if errors.As(err, &pe) && pe.ConstraintName == "role_grant_user_id_fkey" {
 					return web.InvalidField("/user", "No such user.")
 				}
+				return err
+			}
+
+			if err := jobs.SyncRepoGrant(ctx, tx, caller.ID, req.User, roleName, req.Scope.Type, scopeID); err != nil {
 				return err
 			}
 
@@ -549,6 +554,9 @@ func (h *Handlers) EndGrant(w http.ResponseWriter, r *http.Request) error {
 		if _, err := tx.Exec(ctx, `
 			UPDATE role_grant SET valid_to = greatest(now(), valid_from)
 			 WHERE id = $1`, id); err != nil {
+			return err
+		}
+		if err := jobs.SyncRepoGrant(ctx, tx, caller.ID, g.User, g.Role, g.Scope.Type, scopeID); err != nil {
 			return err
 		}
 

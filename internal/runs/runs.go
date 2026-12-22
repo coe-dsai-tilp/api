@@ -336,6 +336,9 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) error {
 			}); err != nil {
 				return err
 			}
+			if err := jobs.SyncRepoGrant(ctx, tx, caller.ID, caller.ID, role, "run", runID); err != nil {
+				return err
+			}
 		}
 		jobID, err = jobs.Insert(ctx, tx, jobs.New{Kind: jobs.RepoCreate, CreatedBy: caller.ID, RunID: runID, Params: params})
 		return err
@@ -677,6 +680,9 @@ func (h *Handlers) Patch(w http.ResponseWriter, r *http.Request) error {
 		}); err != nil {
 			return err
 		}
+		if err := jobs.SyncRepoRun(ctx, tx, caller.ID, ru.ID, ru.Status, status); err != nil {
+			return err
+		}
 		if status != ru.Status {
 			if err := audit.Write(ctx, tx, audit.Event{
 				Actor: caller.ID, Action: "run.move", ObjectType: "run", ObjectID: ru.ID,
@@ -769,6 +775,9 @@ func invalid(ru *catalogue.Run, verb string, from ...string) *web.Error {
 
 func setStatus(ctx context.Context, tx pgx.Tx, ru *catalogue.Run, to, actor, auditAction string, detail map[string]any) error {
 	if _, err := tx.Exec(ctx, `UPDATE run SET status = $2 WHERE id = $1`, ru.ID, to); err != nil {
+		return err
+	}
+	if err := jobs.SyncRepoRun(ctx, tx, actor, ru.ID, ru.Status, to); err != nil {
 		return err
 	}
 	if detail == nil {
@@ -914,6 +923,9 @@ func (h *Handlers) Restore(w http.ResponseWriter, r *http.Request) error {
 			}
 			to := RestoreTo(kept, DatesOf(ru), time.Now())
 			if _, err := tx.Exec(ctx, `UPDATE run SET status = $2, meta = meta - 'suspended_from' WHERE id = $1`, ru.ID, to); err != nil {
+				return "", err
+			}
+			if err := jobs.SyncRepoRun(ctx, tx, actor, ru.ID, ru.Status, to); err != nil {
 				return "", err
 			}
 			jobID, err := jobs.Insert(ctx, tx, jobs.New{Kind: jobs.RunRebuildPublic, CreatedBy: actor, RunID: ru.ID,

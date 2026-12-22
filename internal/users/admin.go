@@ -17,6 +17,7 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/identity"
 	"github.com/coe-dsai-tilp/api/internal/ist"
+	"github.com/coe-dsai-tilp/api/internal/jobs"
 	"github.com/coe-dsai-tilp/api/internal/reauth"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
@@ -361,6 +362,9 @@ func (h *Handlers) setUserStatus(w http.ResponseWriter, r *http.Request, fromSta
 			text = "Your account is active again."
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO notice (user_id, kind, text) VALUES ($1, 'account', $2)`, u.ID, text); err != nil {
+			return err
+		}
+		if err := jobs.SyncRepoUser(ctx, tx, caller.User.ID, u.ID); err != nil {
 			return err
 		}
 		return audit.Write(ctx, tx, audit.Event{
