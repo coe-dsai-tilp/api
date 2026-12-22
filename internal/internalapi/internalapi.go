@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/coe-dsai-tilp/api/internal/access"
+	"github.com/coe-dsai-tilp/api/internal/audit"
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/catalogue"
 	"github.com/coe-dsai-tilp/api/internal/db"
@@ -185,7 +186,14 @@ func (h *Handlers) Notice(w http.ResponseWriter, r *http.Request) error {
 			ON CONFLICT (idempotency_key) DO NOTHING
 			RETURNING id, user_id, ref, created_at, read_at`, b.User, forumText, b.Ref, key).
 			Scan(&n.ID, &user, &ref, &created, &read)
-		if db.NotFound(err) {
+		if err == nil {
+			// The forum is a service, not a User, so the actor is null. A
+			// replay writes nothing, so it is not audited again.
+			err = audit.Write(ctx, tx, audit.Event{
+				Action: "notice.create", ObjectType: "user", ObjectID: user,
+				Detail: map[string]any{"notice": n.ID, "ref": ref, "service": "forum"},
+			})
+		} else if db.NotFound(err) {
 			err = tx.QueryRow(ctx, `
 				SELECT id, user_id, ref, created_at, read_at FROM notice WHERE idempotency_key = $1`, key).
 				Scan(&n.ID, &user, &ref, &created, &read)
