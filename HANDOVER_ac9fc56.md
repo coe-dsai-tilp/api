@@ -1,10 +1,10 @@
-# Handover: api, `final-api` at f3459e6
+# Handover: api, `final-api` at ac9fc56
 
 Date: 2026-12-23.
 Spec: `commons`, branch `develop`, commit efb7e51.
 No release or deployment exists yet.
 
-**`f3459e6` and this handover are committed, not pushed.**
+**`final-api` is committed up to this handover and not pushed.**
 
 ## Where things stand
 
@@ -14,26 +14,26 @@ No release or deployment exists yet.
   [docs/audit/audit-log-20261222-130454.md](docs/audit/audit-log-20261222-130454.md).
 - `go build`, `go vet` and `gofmt` are clean. `go test ./...` passes on a seeded
   and an unseeded database.
-- One High finding is open (H6).
+- No High finding is open. H6 was fixed in `ac9fc56`.
 
 | Severity | Resolved | Unresolved |
 |----------|----------|------------|
-| High | 8 | 1 |
+| High | 9 | 0 |
 | Medium | 25 | 13 |
-| Low | 15 | 1 |
+| Low | 15 | 2 |
 | Bad input 500s (one row) | 1 | 0 |
-| **Total** | **49** | **15** |
+| **Total** | **50** | **15** |
 
-All 15 unresolved carry over from the previous audit, which left 24 open. Nine
-of those are resolved since: M24, M28, M29, L1, L3, L4, L5, L7 and L9. None of
-the nine new findings (H9, M35, L10 to L16) is open.
+14 of the 15 unresolved carry over from the previous audit, which left 24 open.
+Ten of those are resolved since: H6, M24, M28, M29, L1, L3, L4, L5, L7 and L9.
+The one new open finding is L17.
 
 | Severity | Open at the previous audit | Resolved since | Carried over |
 |----------|----------------------------|----------------|--------------|
-| High | 1 | 0 | 1 (H6) |
+| High | 1 | 1 | 0 |
 | Medium | 16 | 3 | 13 |
 | Low | 7 | 6 | 1 (L6) |
-| **Total** | **24** | **9** | **15** |
+| **Total** | **24** | **10** | **14** |
 
 M23 is partly done: only course search has a rate limit.
 
@@ -45,6 +45,8 @@ M23 is partly done: only course search has a rate limit.
 | `5d19512` | B.V. Raghav | Conflicts repaired |
 | `6b985e5` | B.V. Raghav | Audit of a6a22f9 |
 | `f3459e6` | B.V. Raghav | Low fixes, build outputs untracked |
+| `211900d` | B.V. Raghav | Handover and audit update |
+| `ac9fc56` | B.V. Raghav | H6: schedule revision keeps the public copy |
 
 ## Yours to do
 
@@ -96,14 +98,15 @@ TEST_DATABASE_URL="$DATABASE_URL" go test -count=1 ./...
 1. **CI.** Build, vet and test with a database on every push.
 2. **Decisions, mostly for `commons`.** What `user.read` means at Org scope
    (M8). Audit action and object names missing from api.md (M17, M31).
-3. **H6.** A schedule patch on a public Run moves the public pointer with no
-   files under it. It needs a worker and a design step.
-4. **Worker Jobs.** Repository access, certificates, notice fan-out, the
+3. **Worker Jobs.** Repository access, certificates, notice fan-out, the
    erasure grace period (M15, M19, M26, U1).
-5. **Not built.** Forum token on user lookup (M9), `user.login` (M16), guardian
+4. **Not built.** Forum token on user lookup (M9), `user.login` (M16), guardian
    messages (M18), depth caps (M22), rate limits beyond course search (M23),
    the `certificate_rules` schema, which `commons` does not give (M25).
-6. **L6.** A stuck idempotency key after a crash.
+5. **L6 and L17.** L6 is a stuck idempotency key after a crash. L17:
+   `public_base` is returned only for open and preview Runs with audience all,
+   though api.md publishes teaser items of every Run (found by reading, not
+   run).
 
 ## Choices to confirm
 
@@ -115,6 +118,9 @@ The spec does not settle these.
 - `platform_admin` cannot lose `role.update` (422).
 - An upload part gets 10 minutes.
 - The schedule shows only the items the outline shows the caller.
+- The public path is `public/` plus the revision's `s3_prefix`, so a schedule
+  revision keeps the public copy (decided by the user on 2026-12-23). `commons`
+  wording needs to change, see the audit under Fix in commons.
 
 ## Not checked
 
