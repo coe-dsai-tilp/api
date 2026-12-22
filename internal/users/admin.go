@@ -19,6 +19,7 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/ist"
 	"github.com/coe-dsai-tilp/api/internal/jobs"
 	"github.com/coe-dsai-tilp/api/internal/reauth"
+	"github.com/coe-dsai-tilp/api/internal/service"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
@@ -216,6 +217,70 @@ type lookupUserItem struct {
 	Name        *string `json:"name,omitempty"`
 }
 
+// readLookupIDs reads the body of POST /users/lookup: 1 to 100 UUIDs, returned
+// without repeats.
+func readLookupIDs(r *http.Request) ([]string, error) {
+	var req lookupUsersReq
+	if _, err := web.ReadBody(r, &req, false, web.MediaJSON); err != nil {
+		return nil, err
+	}
+	if len(req.IDs) < 1 || len(req.IDs) > 100 {
+		return nil, web.Invalid(web.FieldError{Pointer: "/ids", Message: "Provide between 1 and 100 user IDs."})
+	}
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(req.IDs))
+	for _, raw := range req.IDs {
+		if !catalogue.IsUUID(raw) {
+			return nil, web.Invalid(web.FieldError{Pointer: "/ids", Message: "Each ID must be a valid UUID."})
+		}
+		if !seen[raw] {
+			seen[raw] = true
+			ids = append(ids, raw)
+		}
+	}
+	return ids, nil
+}
+
+// LookupNames is POST /users/lookup with the forum's service token
+// (api-internal.md section 4): display_name for every known id, never name.
+// One user.read AuditEvent per call, with a null actor.
+func (h *Handlers) LookupNames(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	ids, err := readLookupIDs(r)
+	if err != nil {
+		return err
+	}
+	items := []lookupUserItem{}
+	err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id, display_name FROM app_user WHERE id = ANY($1::uuid[])`, ids)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		returned := []string{}
+		for rows.Next() {
+			var it lookupUserItem
+			if err := rows.Scan(&it.ID, &it.DisplayName); err != nil {
+				return err
+			}
+			items = append(items, it)
+			returned = append(returned, it.ID)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return audit.Write(ctx, tx, audit.Event{
+			Action: "user.read",
+			Detail: map[string]any{"ids": returned, "via": "lookup", "service": service.Name(ctx)},
+		})
+	})
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	return web.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 // LookupUsers is POST /users/lookup (api.md section 5.1).
 // Body {ids}, 1 to 100 distinct UUIDs. Returns only users the caller may see.
 // display_name always; name only with user.read over that User. One user.read
@@ -224,23 +289,9 @@ func (h *Handlers) LookupUsers(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	caller := auth.Caller(ctx)
 
-	var req lookupUsersReq
-	if _, err := web.ReadBody(r, &req, false, web.MediaJSON); err != nil {
+	ids, err := readLookupIDs(r)
+	if err != nil {
 		return err
-	}
-	if len(req.IDs) < 1 || len(req.IDs) > 100 {
-		return web.Invalid(web.FieldError{Pointer: "/ids", Message: "Provide between 1 and 100 user IDs."})
-	}
-	seen := map[string]bool{}
-	ids := make([]string, 0, len(req.IDs))
-	for _, raw := range req.IDs {
-		if !catalogue.IsUUID(raw) {
-			return web.Invalid(web.FieldError{Pointer: "/ids", Message: "Each ID must be a valid UUID."})
-		}
-		if !seen[raw] {
-			seen[raw] = true
-			ids = append(ids, raw)
-		}
 	}
 
 	hasUserRead, err := canPlatform(ctx, h.Pool, caller.User.ID, "user.read")

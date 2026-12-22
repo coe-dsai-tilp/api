@@ -55,7 +55,7 @@ merge; `master` is a separate history and is not included here.
 | 7 | POST | `/api/v1/users/me/erasure` * | PrivacyCall | Request account erasure; recent sign-in required, starts `user.erasure` job (`RequestErasure`) |
 | 8 | GET | `/api/v1/users/{id}` | Onboarded | Get a user (`GetUser`) |
 | 9 | POST | `/api/v1/users/search` * | Onboarded | Search users (`SearchUsers`) |
-| 10 | POST | `/api/v1/users/lookup` * | Onboarded | Look up users (`LookupUsers`) |
+| 10 | POST | `/api/v1/users/lookup` * | Onboarded, or the forum service token (display names only) | Look up users (`LookupUsers`) |
 | 11 | POST | `/api/v1/users/{id}/suspend` * | Onboarded | Suspend a user (`SuspendUser`) |
 | 12 | POST | `/api/v1/users/{id}/unsuspend` * | Onboarded | Unsuspend a user (`UnsuspendUser`) |
 | 13 | POST | `/api/v1/users/{id}/identity-correction` * | Onboarded | Correct identity fields; recent sign-in required (`IdentityCorrection`) |

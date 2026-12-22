@@ -69,6 +69,18 @@ func New(d Deps) http.Handler {
 	internal := func(pattern string, services []string, h web.HandlerFunc) {
 		mux.Handle(pattern, d.Services.Guard(services, h))
 	}
+	// shared is a public path that also takes the listed services' tokens
+	// (api-internal.md section 4). Anything else goes to the User route.
+	shared := func(pattern string, services []string, forService, forUser web.HandlerFunc) {
+		svc, usr := d.Services.Guard(services, forService), a.Guard(auth.Onboarded, idem.Wrap(forUser))
+		mux.Handle(pattern, web.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+			if d.Services.FromRequest(r) != "" {
+				return svc(w, r)
+			}
+			usr.ServeHTTP(w, r)
+			return nil
+		}))
+	}
 	const v1 = "/api/v1"
 
 	// Liveness. No data, no auth.
@@ -89,7 +101,7 @@ func New(d Deps) http.Handler {
 	act("POST "+v1+"/users/me/erasure", auth.PrivacyCall, u.RequestErasure)
 	route("GET "+v1+"/users/{id}", auth.Onboarded, u.GetUser)
 	act("POST "+v1+"/users/search", auth.Onboarded, u.SearchUsers)
-	act("POST "+v1+"/users/lookup", auth.Onboarded, u.LookupUsers)
+	shared("POST "+v1+"/users/lookup", []string{service.Forum}, u.LookupNames, u.LookupUsers)
 	act("POST "+v1+"/users/{id}/suspend", auth.Onboarded, u.SuspendUser)
 	act("POST "+v1+"/users/{id}/unsuspend", auth.Onboarded, u.UnsuspendUser)
 	act("POST "+v1+"/users/{id}/identity-correction", auth.Onboarded, u.IdentityCorrection)
