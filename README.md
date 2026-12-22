@@ -10,11 +10,7 @@ conflicts). `develop` and `sahil`/`feature`/`ekam` remote branches were deleted 
 merge; `master` is a separate history and is not included here.
 
 **Totals:** 84 API endpoints (81 under `/api/v1` + 3 internal service endpoints), plus
-<<<<<<< HEAD
 `GET /healthz`. By method: 43 GET, 33 POST, 4 PATCH, 4 PUT, 1 DELETE.
-=======
-`GET /healthz`. By method: 43 GET, 32 POST, 4 PATCH, 4 PUT, 1 DELETE.
->>>>>>> 19b169b (24 bugs rectified)
 
 ## Conventions
 

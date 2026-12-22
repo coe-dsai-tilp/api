@@ -84,13 +84,8 @@ func New(d Deps) http.Handler {
 	route("PATCH "+v1+"/users/me", auth.SignedIn, u.PatchMe)
 	route("POST "+v1+"/users/me/onboarding", auth.SignedIn, u.Onboard)
 	route("GET "+v1+"/users/me/display-name-suggestions", auth.SignedIn, u.Suggestions)
-<<<<<<< HEAD
 	route("GET "+v1+"/users/me/consents", auth.PrivacyCall, u.ListConsents)
 	act("POST "+v1+"/users/me/consents", auth.PrivacyCall, u.CreateConsent)
-=======
-	route("GET "+v1+"/users/me/consents", auth.SignedIn, u.ListConsents)
-	act("POST "+v1+"/users/me/consents", auth.SignedIn, u.CreateConsent)
->>>>>>> 19b169b (24 bugs rectified)
 	act("POST "+v1+"/users/me/erasure", auth.PrivacyCall, u.RequestErasure)
 	route("GET "+v1+"/users/{id}", auth.Onboarded, u.GetUser)
 	act("POST "+v1+"/users/search", auth.Onboarded, u.SearchUsers)

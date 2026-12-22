@@ -11,26 +11,18 @@ import (
 )
 
 var allRunStatuses = []string{"draft", "submitted", "scheduled", "enrolling", "running", "closed", "archived", "suspended"}
-<<<<<<< HEAD
 
 var runRangeFields = []string{"starts_at", "ends_at", "enrol_opens_at", "enrol_closes_at"}
 
 // SearchCourses is POST /courses/search (api.md sections 1 and 5.3). The Run
 // filters match a Course when one Run meets all of them. draft, submitted
 // and suspended Runs never match, whoever asks.
-=======
-var runRangeFields = []string{"starts_at", "ends_at", "enrol_opens_at", "enrol_closes_at"}
-
-// SearchCourses is the public course search. Run filters must match a single
-// public Run; draft, submitted and suspended Runs never appear in results.
->>>>>>> 19b169b (24 bugs rectified)
 func (h *Handlers) SearchCourses(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	var body web.SearchBody
 	if _, err := web.ReadBody(r, &body, true, web.MediaJSON); err != nil {
 		return err
 	}
-<<<<<<< HEAD
 
 	var args []any
 	arg := func(v any) string { args = append(args, v); return "$" + strconv.Itoa(len(args)) }
@@ -39,18 +31,6 @@ func (h *Handlers) SearchCourses(w http.ResponseWriter, r *http.Request) error {
 	statuses := CurrentStatuses
 	var courseConds, runConds []string
 	// Sorted, so the arguments and the cursor binding are stable.
-=======
-	var args []any
-	arg := func(v any) string {
-		args = append(args, v)
-		return "$" + strconv.Itoa(len(args))
-	}
-	bad := func(field, msg string) error {
-		return web.InvalidField("/filter/"+field, "%s", msg)
-	}
-	statuses := CurrentStatuses
-	var courseConds, runConds []string
->>>>>>> 19b169b (24 bugs rectified)
 	names := make([]string, 0, len(body.Filter))
 	for k := range body.Filter {
 		names = append(names, k)
@@ -88,10 +68,7 @@ func (h *Handlers) SearchCourses(w http.ResponseWriter, r *http.Request) error {
 			if !ok {
 				return bad(k, `A range such as {"gte": "2027-01-01T00:00:00+05:30"}, with offsets.`)
 			}
-<<<<<<< HEAD
 			// k is one of the fixed column names above.
-=======
->>>>>>> 19b169b (24 bugs rectified)
 			for _, b := range bounds {
 				runConds = append(runConds, "ru."+k+" "+b.Op+" "+arg(b.At))
 			}
@@ -105,11 +82,8 @@ func (h *Handlers) SearchCourses(w http.ResponseWriter, r *http.Request) error {
 	}
 	courseConds = append(courseConds, "EXISTS (SELECT 1 FROM run ru WHERE "+runWhere+")")
 
-<<<<<<< HEAD
 	// starts_at sorts by the earliest matching Run _(assumed)_; a Course
 	// whose Runs have none sorts last.
-=======
->>>>>>> 19b169b (24 bugs rectified)
 	keys, err := web.ParseSort(body.Sort, map[string]web.SortKey{
 		"title":      {Expr: "c.title", Type: "text"},
 		"created_at": {Expr: "c.created_at", Type: "timestamptz"},
@@ -136,11 +110,7 @@ func (h *Handlers) SearchCourses(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer rows.Close()
-<<<<<<< HEAD
 	var found [][]string // the key values; the last one is the Course id
-=======
-	var found [][]string
->>>>>>> 19b169b (24 bugs rectified)
 	for rows.Next() {
 		vals := make([]string, len(keys))
 		dest := make([]any, len(keys))
@@ -155,10 +125,7 @@ func (h *Handlers) SearchCourses(w http.ResponseWriter, r *http.Request) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-<<<<<<< HEAD
 
-=======
->>>>>>> 19b169b (24 bugs rectified)
 	page := web.Finish(h.Pager, pg, found, func(k []string) []string { return k })
 	courses := make([]*courseJSON, 0, len(page.Items))
 	for _, k := range page.Items {
