@@ -25,6 +25,32 @@ func canPlatform(ctx context.Context, q db.Q, userID, perm string) (bool, error)
 	return authz.Allowed(ctx, q, userID, perm, []authz.Scope{authz.Platform})
 }
 
+// orgMemberRead is true when $2 holds user.read at an Org, or at platform,
+// over u.id as a member of that Org. Membership is an active grant at the Org,
+// or at one of its Courses or Runs (data-model.md names Org and Run; Courses
+// and "active" were decided on 2026-12-23).
+const orgMemberRead = `EXISTS (
+	SELECT 1 FROM role_grant m
+	  LEFT JOIN run mr ON m.scope_type = 'run' AND mr.id = m.scope_id
+	  LEFT JOIN course mc ON mc.id = CASE m.scope_type WHEN 'course' THEN m.scope_id ELSE mr.course_id END
+	 WHERE m.user_id = u.id
+	   AND m.scope_type IN ('org', 'course', 'run')
+	   AND m.valid_from <= now()
+	   AND (m.valid_to IS NULL OR now() < m.valid_to)
+	   AND access_check($2, 'user.read', ARRAY['org', 'platform'],
+	     ARRAY[CASE m.scope_type WHEN 'org' THEN m.scope_id ELSE mc.org_id END, NULL]::uuid[]))`
+
+// canReadUser reports user.read over the User.
+func canReadUser(ctx context.Context, q db.Q, callerID, userID string) (bool, error) {
+	ok, err := canPlatform(ctx, q, callerID, "user.read")
+	if err != nil || ok {
+		return ok, err
+	}
+	err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_user u WHERE u.id = $1 AND `+orgMemberRead+`)`,
+		userID, callerID).Scan(&ok)
+	return ok, err
+}
+
 func hasAnyRoleGrantPerm(ctx context.Context, q db.Q, userID string) (bool, error) {
 	var ok bool
 	err := q.QueryRow(ctx, `
@@ -41,7 +67,8 @@ func hasAnyRoleGrantPerm(ctx context.Context, q db.Q, userID string) (bool, erro
 	return ok, err
 }
 
-// GetUser is GET /users/{id} (api.md section 5.1). Requires user.read. Audited.
+// GetUser is GET /users/{id} (api.md section 5.1). Requires user.read over the
+// User. Audited.
 func (h *Handlers) GetUser(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	caller := auth.Caller(ctx)
@@ -49,7 +76,7 @@ func (h *Handlers) GetUser(w http.ResponseWriter, r *http.Request) error {
 	if !catalogue.IsUUID(id) {
 		return web.Problem(web.NotFound, "No such user.")
 	}
-	ok, err := canPlatform(ctx, h.Pool, caller.User.ID, "user.read")
+	ok, err := canReadUser(ctx, h.Pool, caller.User.ID, id)
 	if err != nil {
 		return err
 	}
@@ -152,7 +179,8 @@ type lookupUserItem struct {
 
 // LookupUsers is POST /users/lookup (api.md section 5.1).
 // Body {ids}, 1 to 100 distinct UUIDs. Returns only users the caller may see.
-// display_name always; name only with user.read. One user.read AuditEvent per call.
+// display_name always; name only with user.read over that User. One user.read
+// AuditEvent per call.
 func (h *Handlers) LookupUsers(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	caller := auth.Caller(ctx)
@@ -191,13 +219,15 @@ func (h *Handlers) LookupUsers(w http.ResponseWriter, r *http.Request) error {
 				  FROM app_user
 				 WHERE id = ANY($1::uuid[])`, ids)
 		} else {
-			// "Can read a grant that names them": the caller's own, or one
-			// at a scope where the caller holds role.read.
+			// Seen with user.read at an Org of theirs, or through "a grant that
+			// names them": the caller's own, or one at a scope where the caller
+			// holds role.read. Only the first gives the legal name.
 			rows, err = tx.Query(ctx, `
-				SELECT u.id, u.display_name, NULL::text
+				SELECT u.id, u.display_name, CASE WHEN m.read THEN u.legal_name END
 				  FROM app_user u
+				 CROSS JOIN LATERAL (SELECT `+orgMemberRead+` AS read) m
 				 WHERE u.id = ANY($1::uuid[])
-				   AND (u.id = $2 OR EXISTS (
+				   AND (m.read OR u.id = $2 OR EXISTS (
 				     SELECT 1 FROM role_grant g
 				       LEFT JOIN run ru ON g.scope_type = 'run' AND ru.id = g.scope_id
 				       LEFT JOIN course c ON c.id = CASE g.scope_type WHEN 'course' THEN g.scope_id ELSE ru.course_id END
