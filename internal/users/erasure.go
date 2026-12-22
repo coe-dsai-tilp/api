@@ -2,6 +2,7 @@ package users
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/identity"
+	"github.com/coe-dsai-tilp/api/internal/ist"
 	"github.com/coe-dsai-tilp/api/internal/jobs"
 	"github.com/coe-dsai-tilp/api/internal/reauth"
 	"github.com/coe-dsai-tilp/api/internal/web"
@@ -21,7 +23,7 @@ type erasureReq struct {
 // RequestErasure is POST /users/me/erasure (api.md section 5.1):
 // Requires {"confirm_irreversible": true} and a recent sign-in (auth_time
 // within 300 seconds). Sets status to erasure_pending, inserts a user.erasure
-// job, writes an audit event, and returns 202 with the job.
+// job that may not run before the grace period ends, writes an audit event, and returns 202 with the job.
 func (h *Handlers) RequestErasure(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	caller := auth.Caller(ctx)
@@ -56,10 +58,20 @@ func (h *Handlers) RequestErasure(w http.ResponseWriter, r *http.Request) error 
 			 WHERE id = $1`, cur.ID); err != nil {
 			return err
 		}
+		// The grace period is fixed here, so a later change of the setting
+		// does not move it. The job table has no column for when to run, so
+		// the worker must honour params.not_before _(assumed)_.
+		var notBefore time.Time
+		if err := tx.QueryRow(ctx, `
+			SELECT now() + COALESCE(
+				(SELECT (value #>> '{}')::interval FROM platform_setting WHERE key = 'erasure_grace_period'),
+				interval 'P7D')`).Scan(&notBefore); err != nil {
+			return err
+		}
 		jobID, err = jobs.Insert(ctx, tx, jobs.New{
 			Kind:      jobs.UserErasure,
 			CreatedBy: cur.ID,
-			Params:    map[string]any{"user_id": cur.ID},
+			Params:    map[string]any{"user_id": cur.ID, "not_before": ist.Of(notBefore)},
 		})
 		if err != nil {
 			return err

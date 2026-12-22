@@ -75,6 +75,26 @@ func Insert(ctx context.Context, q db.Q, n New) (string, error) {
 	return id, err
 }
 
+// QueueCertificate queues certificate.issue for a completed enrolment when its
+// Run has certificate_rules (api.md section 3, Job). The worker judges the
+// rules; here any rules count, and a Run without them gives no certificate
+// _(assumed)_. The system starts the Job, so created_by is null _(assumed)_.
+// An enrolment gets one such Job unless it failed.
+func QueueCertificate(ctx context.Context, q db.Q, enrolmentID string) error {
+	_, err := q.Exec(ctx, `
+		INSERT INTO job (kind, run_id, params)
+		SELECT $1, e.run_id, jsonb_build_object('enrolment_id', e.id)
+		  FROM enrolment e JOIN run ru ON ru.id = e.run_id
+		 WHERE e.id = $2
+		   AND jsonb_typeof(ru.certificate_rules) <> 'null'
+		   AND NOT EXISTS (SELECT 1 FROM job j
+		                    WHERE j.kind = $1 AND j.run_id = e.run_id
+		                      AND j.status <> 'failed'
+		                      AND j.params ->> 'enrolment_id' = e.id::text)`,
+		CertificateIssue, enrolmentID)
+	return err
+}
+
 // RunRef is the run reference inside a Job.
 type RunRef struct {
 	ID    string `json:"id"`

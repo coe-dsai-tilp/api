@@ -14,6 +14,7 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/catalogue"
 	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/ist"
+	"github.com/coe-dsai-tilp/api/internal/jobs"
 	"github.com/coe-dsai-tilp/api/internal/settings"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
@@ -234,6 +235,9 @@ func (h *Handlers) ProgressPut(w http.ResponseWriter, r *http.Request) error {
 				if _, err := tx.Exec(ctx, `UPDATE enrolment SET status='completed' WHERE id=$1`, e.ID); err != nil {
 					return err
 				}
+				if err := jobs.QueueCertificate(ctx, tx, e.ID); err != nil {
+					return err
+				}
 				return audit.Write(ctx, tx, audit.Event{Actor: caller.ID, Action: "enrolment.complete", ObjectType: "enrolment", ObjectID: e.ID, OrgID: run.OrgID, RunID: run.ID})
 			}
 		}
@@ -311,6 +315,9 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) error {
 		}
 		var runID, orgID string
 		if err := tx.QueryRow(ctx, `SELECT e.run_id, ru.org_id FROM enrolment e JOIN run ru ON ru.id=e.run_id WHERE e.id=$1`, e.ID).Scan(&runID, &orgID); err != nil {
+			return err
+		}
+		if err := jobs.QueueCertificate(ctx, tx, e.ID); err != nil {
 			return err
 		}
 		return audit.Write(ctx, tx, audit.Event{Actor: caller.ID, Action: "enrolment.complete", ObjectType: "enrolment", ObjectID: e.ID, OrgID: orgID, RunID: runID})
