@@ -14,10 +14,11 @@
 //	migrate seed     load demo data from db/seed/demo.sql (development only)
 //
 // MIGRATIONS_DIRS is a comma-separated list of directories, read together
-// and applied in version order. Default: ../commons/src/migrations,
-// db/migrations, and database/pgdb/src/migrations when that directory exists
-// (the search layer that shares this database; it needs the pgvector
-// extension, so the database must provide it).
+// and applied in version order. Default: ../pgdb/src/core/migrations, Core's
+// migrations in the pgdb repository checked out next to this one. That
+// repository is their one source of truth; this service has none of its own.
+// Never add pgdb's src/search/migrations: they are for the search database
+// only and fail in Core's.
 package main
 
 import (
@@ -85,10 +86,7 @@ func main() {
 
 	dirs := os.Getenv("MIGRATIONS_DIRS")
 	if dirs == "" {
-		dirs = filepath.Join("..", "commons", "src", "migrations") + "," + filepath.Join("db", "migrations")
-		if pgdb := filepath.Join("database", "pgdb", "src", "migrations"); isDir(pgdb) {
-			dirs += "," + pgdb
-		}
+		dirs = filepath.Join("..", "pgdb", "src", "core", "migrations")
 	}
 	migs, err := load(strings.Split(dirs, ","))
 	fail(err)
@@ -184,11 +182,6 @@ func main() {
 	default:
 		fail(fmt.Errorf("unknown command %q", os.Args[1]))
 	}
-}
-
-func isDir(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
 }
 
 func fail(err error) {

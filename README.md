@@ -203,7 +203,8 @@ origins are not supported.
 ## Run locally
 
 ```sh
-# Migrations (needs the commons repo checked out next to this one, or set MIGRATIONS_DIRS)
+# Migrations: Core's, from the pgdb repo checked out next to this one
+# (../pgdb/src/core/migrations, on its develop branch), or set MIGRATIONS_DIRS
 go run ./cmd/migrate up
 
 # API with unsigned dev tokens
@@ -234,7 +235,7 @@ first for the QA folders).
 | `internal/internalapi`, `internal/service` | Internal service endpoints and credentials |
 | `internal/auth`, `internal/authz`, `internal/reauth` | Token verification, `access_check()` grants, recent-sign-in checks |
 | `internal/web`, `internal/db`, `internal/ist`, `internal/idempotency`, `internal/audit`, `internal/identity`, `internal/config`, `internal/settings` | Shared HTTP/problem/pagination helpers, DB, IST times, idempotency, audit, identity, config |
-| `db/migrations` | This service's stop-gap migrations (move to commons after Core review) |
+| `db/seed` | Demo data (`go run ./cmd/migrate seed`) |
 | `postman`, `scripts` | Postman collection/QA setup, helper scripts |
 
 ## Tests
@@ -252,18 +253,25 @@ reports success. Latest validation, 2026-12-23: `go build`, `go vet`, `gofmt`
 and `go test -count=1 ./...` passed on PostgreSQL 18.7, on a seeded and an
 unseeded database. An existing database needs `go run ./cmd/migrate up`.
 
+A database that has the API's old stop-gap migrations (`20261220000000` to
+`20261223000000`, from `db/migrations`, now removed) cannot move to pgdb's Core
+migrations: `up` stops because `display_name` exists already. Make it again.
+
 ## Newman
 
 Run `postman/qa-setup.sql` after the demo seed, start the API with `DEV_AUTH=1`
 and the documented service tokens, then run
 `newman run postman/commons-api.postman_collection.json`. `baseUrl` must include
-`/api/v1`; `host` is the server origin for health and internal routes. Upload
-flows also need a configured S3/MinIO store.
+`/api/v1`; `host` is the server origin for health and internal routes. Folder 12
+(uploads) also needs an S3-compatible store: set `S3_ENDPOINT`, `S3_REGION`,
+`S3_UPLOADS_BUCKET`, `S3_ACCESS_KEY` and `S3_SECRET_KEY`. MinIO no longer
+publishes free Docker images; SeaweedFS (`chrislusf/seaweedfs`, `weed server -s3`)
+works, with a bucket made by `s3.bucket.create -name uploads` in `weed shell`.
 
-The collection's URL-prefix inconsistency has been fixed, but a clean full
-Newman run has not yet been verified. The previous attempt used mismatched
-token/test variables and had no upload store configured, so its failures are
-not a passing result.
+Latest run, 2026-12-23, on pgdb `develop` Core migrations with the demo seed,
+`qa-setup.sql` and SeaweedFS: 180 requests and 323 assertions, none failed.
+No job worker exists, so question-bank versions and certificates are never
+made; the collection expects 404 for their reads until one does.
 
 ## Not in this service
 
