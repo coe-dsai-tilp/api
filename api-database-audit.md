@@ -1,23 +1,57 @@
 # API Database and Endpoint Audit
 
-## Repository commits
+Audit date: 2026-12-23
 
-- API repository, branch `final-api`: `c8f79caaa4dd1470b2729ffca419f09ab3b0da94`
-- Nested `pgdb` repository, branch `develop`: `8acdde4e082627debbccd556439d148bf333cfbb`
+## Repository state
 
-## Completed
+Commit IDs read from the checked-out branch refs:
 
-- Installed Newman 6.2.3 and PostgreSQL 18.
-- Created local `commons_dev`, applied 15 migrations, loaded the demo seed, and ran `postman/qa-setup.sql`.
-- Ran `go test -count=1 ./...`; it passed.
-- Ran the Postman collection: 156 requests and 262 assertions. 219 passed and 43 failed.
-- Removed all 10 `.md` files under `pgdb`, as requested.
+| Repository | Branch | Latest checked-out commit |
+|---|---|---|
+| API | `final-api` | `c8f79caaa4dd1470b2729ffca419f09ab3b0da94` |
+| Nested `pgdb` | `develop` | `8acdde4e082627debbccd556439d148bf333cfbb` |
 
-## Remaining
+## Work completed
 
-The Postman collection needs repair and a complete local upload setup before the 43 failed assertions can be rerun successfully. The assertions were not changed or skipped.
+### Local tools and database
 
-- **Upload and revision flow:** the collection references unset variables such as `run`, `upload`, `course`, and `partFile`. The local API was not configured with an S3-compatible store, and the fixture file is missing. Later revision and question-bank requests depend on IDs from those earlier steps, so their failures cascade.
-- **Member C requests:** their Postman URL path definitions duplicate `/api/v1`, so they request paths such as `/api/v1/api/v1/users/...` and receive 404 responses.
+- Installed Newman 6.2.3 through the existing npm dependency.
+- Installed PostgreSQL 18.7. The PostgreSQL Windows service was running after installation.
+- Created a local `commons_dev` database.
+- Applied the API/Core migrations: 15 migrations were applied.
+- Loaded `db/seed/demo.sql`.
+- Ran `postman/qa-setup.sql` to create QA users and reset the QA Run.
 
-These are collection and test-environment issues; this run does not establish that the underlying API endpoints fail when called with valid inputs.
+The Postman collection makes changes to this development database (users, enrolments, Runs, settings, audit events, and other test records). Run `postman/qa-setup.sql` again before another full collection run to reset the QA Run. The database is local test data, not a production or shared database.
+
+### Automated checks
+
+- `go test -count=1 ./...` passed.
+- The final Newman run completed 156 requests and 262 assertions:
+  - 219 assertions passed.
+  - 43 assertions failed.
+- An earlier Newman attempt was invalid because the API process stopped after its health check and the requests received connection refusals. The 219/43 result is from the later run while the API was responding.
+
+## Remaining Postman failures
+
+The 43 failed assertions are attributable to incomplete or malformed Postman collection setup. They do not, by themselves, prove that the API handlers fail with valid requests.
+
+### Upload, revision, and question-bank sequence: 19 failures
+
+The requests in this part of the collection reference variables that are not defined or populated by the collection, including `run`, `upload`, `course`, `job`, `version`, `enrolment`, `item`, and `partFile`. In the observed run, the API received literal paths such as `/api/v1/runs/{{run}}/uploads`; the first request therefore returned 404, and later requests had no valid upload or job IDs to use.
+
+Further prerequisites and sequence issues:
+
+- The API had no S3-compatible upload store configured. Its logs returned “upload object storage is not configured” for upload operations.
+- `partFile` was not present, so Newman reported that it could not load the binary file. The corresponding content digest and declared whole-upload checksum also need to match the fixture bytes.
+- The upload request sequence deletes the upload before appending a bundle revision with that upload ID. The API requires a bundle upload to remain `complete` and unused; deleting it marks it aborted, so it cannot subsequently build a revision.
+- Question-bank build, revision lookup, job lookup, and progress/certificate requests depend on IDs from earlier steps. Those failures cascade after the initial IDs are missing.
+
+To rerun this portion properly, the collection needs setup scripts that capture response IDs, a valid small upload fixture and matching digests, an S3-compatible local store and bucket, and a corrected order or separate uploads for deletion versus revision building.
+
+## Next steps
+
+1. Repair the remaining Postman request definitions and missing setup/response-variable scripts without changing or skipping expected assertions.
+2. Add the upload fixture and matching checksums.
+3. Start/configure a local S3-compatible store and bucket, and keep uploads needed by revision tests complete and unused until the revision request.
+4. Rerun the collection after resetting the QA Run. Report the new assertion totals and any remaining failures.
