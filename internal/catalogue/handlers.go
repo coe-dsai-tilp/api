@@ -253,7 +253,7 @@ func (h *Handlers) listCourses(w http.ResponseWriter, r *http.Request, orgID, q 
 	if withHidden && callerID(r) != "" {
 		args = append(args, callerID(r))
 		visible = "(" + visible + ` OR access_check($` + strconv.Itoa(len(args)) + `, 'course.update',
-			ARRAY['course', 'org', 'platform'], ARRAY[c.id, c.org_id, NULL]::uuid[]))`
+			` + authz.CourseChainSQL("c.id", "c.org_id") + `))`
 	}
 	where = append(where, visible)
 	if orgID != "" {

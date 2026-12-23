@@ -430,7 +430,7 @@ func (h *Handlers) List(w http.ResponseWriter, r *http.Request) error {
 }
 
 func accessExpr(permission string) string {
-	return `access_check($1, '` + permission + `', ARRAY['run', 'course', 'org', 'platform'], ARRAY[ru.id, ru.course_id, ru.org_id, NULL]::uuid[])`
+	return `access_check($1, '` + permission + `', ` + authz.RunChainSQL("ru.id", "ru.course_id", "ru.org_id") + `)`
 }
 
 func contains(list []string, s string) bool {
