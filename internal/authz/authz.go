@@ -6,6 +6,7 @@ package authz
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/coe-dsai-tilp/api/internal/db"
 )
@@ -36,23 +37,58 @@ func OrgChain(orgID string) []Scope {
 
 // Allowed reports whether the User holds the permission at any scope of the
 // chain, through a grant valid now. An empty userID (anonymous) holds none.
+// Core's access_check() (pgdb src/core) takes the chain as one jsonb array,
+// refuses a User who is not active, and always counts a platform grant.
 func Allowed(ctx context.Context, q db.Q, userID, permission string, chain []Scope) (bool, error) {
 	if userID == "" {
 		return false, nil
 	}
-	types := make([]string, len(chain))
-	ids := make([]*string, len(chain))
-	for i, s := range chain {
-		types[i] = s.Type
-		if s.ID != "" {
-			id := s.ID
-			ids[i] = &id
-		}
+	c, err := chainJSON(chain)
+	if err != nil {
+		return false, err
 	}
 	var ok bool
-	err := q.QueryRow(ctx, `SELECT access_check($1, $2, $3::text[], $4::text[]::uuid[])`,
-		userID, permission, types, ids).Scan(&ok)
+	err = q.QueryRow(ctx, `SELECT access_check($1, $2, $3::jsonb)`,
+		userID, permission, c).Scan(&ok)
 	return ok, err
+}
+
+// chainJSON renders a chain as access_check() reads it:
+// [{"type":"run","id":"..."},...,{"type":"platform"}].
+func chainJSON(chain []Scope) (string, error) {
+	type level struct {
+		Type string `json:"type"`
+		ID   string `json:"id,omitempty"`
+	}
+	out := make([]level, len(chain))
+	for i, s := range chain {
+		out[i] = level{s.Type, s.ID}
+	}
+	b, err := json.Marshal(out)
+	return string(b), err
+}
+
+// RunChainSQL is the jsonb chain of a Run row, for access_check() inside SQL.
+// The arguments are SQL expressions for the Run, Course and Org ids; a NULL id
+// leaves that level out of the check.
+func RunChainSQL(run, course, org string) string {
+	return `jsonb_build_array(jsonb_build_object('type', 'run', 'id', ` + run + `), ` +
+		`jsonb_build_object('type', 'course', 'id', ` + course + `), ` +
+		`jsonb_build_object('type', 'org', 'id', ` + org + `), ` +
+		`jsonb_build_object('type', 'platform'))`
+}
+
+// CourseChainSQL is the jsonb chain of a Course row; see RunChainSQL.
+func CourseChainSQL(course, org string) string {
+	return `jsonb_build_array(jsonb_build_object('type', 'course', 'id', ` + course + `), ` +
+		`jsonb_build_object('type', 'org', 'id', ` + org + `), ` +
+		`jsonb_build_object('type', 'platform'))`
+}
+
+// OrgChainSQL is the jsonb chain of an Org; see RunChainSQL.
+func OrgChainSQL(org string) string {
+	return `jsonb_build_array(jsonb_build_object('type', 'org', 'id', ` + org + `), ` +
+		`jsonb_build_object('type', 'platform'))`
 }
 
 // AnyOf reports whether the User holds at least one of the permissions.
@@ -91,7 +127,7 @@ func QuestionBankReadAccess(ctx context.Context, q db.Q, userID, courseID, orgID
 	err := q.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1 FROM run ru
 		WHERE ru.course_id=$2 AND access_check($1,$3,
-			ARRAY['run','course','org','platform'],ARRAY[ru.id,ru.course_id,ru.org_id,NULL]::uuid[])
+			`+RunChainSQL("ru.id", "ru.course_id", "ru.org_id")+`)
 	)`, userID, courseID, permission).Scan(&ok)
 	return ok, err
 }

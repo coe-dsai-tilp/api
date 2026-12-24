@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Commons Core API (local)",
-    "description": "Requests for the Core API on a local server with DEV_AUTH=1 and the demo seed.\n\nRun the folders in order (or use Run collection). The learner journey makes a fresh user each time, so it can be repeated.\n\nSpec: commons docs/api.md.\n\nFolders 6 to 11 need two more things:\n1. Run postman/qa-setup.sql before each run of the collection (it makes the qa_* users with their roles and resets the QA Run d09-e0e to submitted):\n   psql -h localhost -U postgres -d commons_dev -f postman/qa-setup.sql\n2. Start the API with\n   SERVICE_TOKENS=forum=forum-token-forum-token-forum-token-01,content=content-token-content-token-content-01\n   (and optionally PUBLIC_BASE_URL and CONTENT_BASE_URL).",
+    "description": "Requests for the Core API on a local server with DEV_AUTH=1 and the demo seed.\n\nRun the folders in order (or use Run collection). The learner journey makes a fresh user each time, so it can be repeated.\n\nSpec: commons docs/api.md.\n\nFolders 6 to 12 and Member C need more than the demo seed:\n1. Run postman/qa-setup.sql before each run of the collection (it makes the qa_* users with their roles and resets the QA Run d09-e0e to submitted):\n   psql -h localhost -U postgres -d commons_dev -f postman/qa-setup.sql\n2. Start the API with\n   SERVICE_TOKENS=forum=forum-token-forum-token-forum-token-01,content=content-token-content-token-content-01\n   (and optionally PUBLIC_BASE_URL and CONTENT_BASE_URL).\n3. Folder 12 (uploads, revisions, question bank) needs an S3-compatible store with a bucket: start the API with\n   S3_ENDPOINT, S3_REGION, S3_UPLOADS_BUCKET, S3_ACCESS_KEY and S3_SECRET_KEY set.\n\nMember C and folder 12 make a fresh user each time and put back what they change, so they can be repeated.\nNo job worker exists yet: question-bank versions and certificates are never made, so their reads expect 404.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -105,6 +105,102 @@
     },
     {
       "key": "noticeId",
+      "value": ""
+    },
+    {
+      "key": "mcName",
+      "value": ""
+    },
+    {
+      "key": "mcToken",
+      "value": ""
+    },
+    {
+      "key": "targetUser",
+      "value": ""
+    },
+    {
+      "key": "targetEmail",
+      "value": ""
+    },
+    {
+      "key": "grant",
+      "value": ""
+    },
+    {
+      "key": "noticeVersion",
+      "value": ""
+    },
+    {
+      "key": "noticeSha256",
+      "value": ""
+    },
+    {
+      "key": "notice",
+      "value": ""
+    },
+    {
+      "key": "roleName",
+      "value": ""
+    },
+    {
+      "key": "roleETag",
+      "value": ""
+    },
+    {
+      "key": "org",
+      "value": ""
+    },
+    {
+      "key": "orgName",
+      "value": ""
+    },
+    {
+      "key": "orgETag",
+      "value": ""
+    },
+    {
+      "key": "course",
+      "value": ""
+    },
+    {
+      "key": "courseETag",
+      "value": ""
+    },
+    {
+      "key": "uploadBody",
+      "value": ""
+    },
+    {
+      "key": "uploadSha256",
+      "value": ""
+    },
+    {
+      "key": "partDigest",
+      "value": ""
+    },
+    {
+      "key": "upload",
+      "value": ""
+    },
+    {
+      "key": "job",
+      "value": ""
+    },
+    {
+      "key": "uploadToDelete",
+      "value": ""
+    },
+    {
+      "key": "qbUpload",
+      "value": ""
+    },
+    {
+      "key": "plLearner",
+      "value": ""
+    },
+    {
+      "key": "enrolment",
       "value": ""
     }
   ],
@@ -4907,716 +5003,485 @@
       ]
     },
     {
-      "request": {
-        "method": "POST",
-        "body": {
-          "raw": "{\"size_bytes\":16,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}",
-          "mode": "raw",
-          "options": {
-            "raw": {
-              "language": "json"
-            }
-          }
-        },
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          },
-          {
-            "value": "application/json",
-            "type": "text",
-            "key": "Content-Type"
-          }
-        ],
-        "url": "{{baseUrl}}/runs/{{run}}/uploads"
-      },
-      "name": "Create run upload",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "PUT",
-        "body": {
-          "file": {
-            "src": "{{partFile}}"
-          },
-          "mode": "file"
-        },
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          },
-          {
-            "value": "application/octet-stream",
-            "type": "text",
-            "key": "Content-Type"
-          },
-          {
-            "value": "{{partDigest}}",
-            "type": "text",
-            "key": "Content-Digest"
-          }
-        ],
-        "url": "{{baseUrl}}/uploads/{{upload}}/parts/1"
-      },
-      "name": "Upload part",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 204', function () { pm.response.to.have.status(204); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/uploads/{{upload}}"
-      },
-      "name": "Get upload",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "POST",
-        "body": {
-          "raw": "{}",
-          "mode": "raw",
-          "options": {
-            "raw": {
-              "language": "json"
-            }
-          }
-        },
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          },
-          {
-            "value": "application/json",
-            "type": "text",
-            "key": "Content-Type"
-          }
-        ],
-        "url": "{{baseUrl}}/uploads/{{upload}}/complete"
-      },
-      "name": "Complete upload",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "DELETE",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/uploads/{{upload}}"
-      },
-      "name": "Delete upload",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 204', function () { pm.response.to.have.status(204); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "POST",
-        "body": {
-          "raw": "{\"kind\":\"bundle\",\"upload_id\":\"{{upload}}\",\"note\":\"Postman test\"}",
-          "mode": "raw",
-          "options": {
-            "raw": {
-              "language": "json"
-            }
-          }
-        },
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          },
-          {
-            "value": "application/json",
-            "type": "text",
-            "key": "Content-Type"
-          }
-        ],
-        "url": "{{baseUrl}}/runs/{{run}}/revisions"
-      },
-      "name": "Append bundle revision",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 202', function () { pm.response.to.have.status(202); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/runs/{{run}}/revisions"
-      },
-      "name": "List revisions",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/runs/{{run}}/revisions/{{revision}}?include=manifest"
-      },
-      "name": "Get revision",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/runs/{{run}}/schedule"
-      },
-      "name": "Get schedule",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/jobs/{{job}}"
-      },
-      "name": "Get job",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "POST",
-        "body": {
-          "raw": "{\"size_bytes\":16,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}",
-          "mode": "raw",
-          "options": {
-            "raw": {
-              "language": "json"
-            }
-          }
-        },
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          },
-          {
-            "value": "application/json",
-            "type": "text",
-            "key": "Content-Type"
-          }
-        ],
-        "url": "{{baseUrl}}/courses/{{course}}/question-bank/uploads"
-      },
-      "name": "Create question bank upload",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "POST",
-        "body": {
-          "raw": "{\"upload_id\":\"{{upload}}\",\"note\":\"Postman test\"}",
-          "mode": "raw",
-          "options": {
-            "raw": {
-              "language": "json"
-            }
-          }
-        },
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          },
-          {
-            "value": "application/json",
-            "type": "text",
-            "key": "Content-Type"
-          }
-        ],
-        "url": "{{baseUrl}}/courses/{{course}}/question-bank/versions"
-      },
-      "name": "Build question bank",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 202', function () { pm.response.to.have.status(202); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/courses/{{course}}/question-bank"
-      },
-      "name": "Get question bank",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/courses/{{course}}/question-bank/versions"
-      },
-      "name": "List question bank versions",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/courses/{{course}}/question-bank/versions/{{version}}"
-      },
-      "name": "Get question bank version",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/enrolments/{{enrolment}}/progress"
-      },
-      "name": "List enrolment progress",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "PUT",
-        "body": {
-          "raw": "{\"state\":\"in_progress\",\"last_position\":0}",
-          "mode": "raw",
-          "options": {
-            "raw": {
-              "language": "json"
-            }
-          }
-        },
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          },
-          {
-            "value": "application/json",
-            "type": "text",
-            "key": "Content-Type"
-          }
-        ],
-        "url": "{{baseUrl}}/enrolments/{{enrolment}}/progress/{{item}}"
-      },
-      "name": "Update item progress",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "POST",
-        "body": {
-          "raw": "{\"mark_items_done\":false}",
-          "mode": "raw",
-          "options": {
-            "raw": {
-              "language": "json"
-            }
-          }
-        },
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          },
-          {
-            "value": "application/json",
-            "type": "text",
-            "key": "Content-Type"
-          }
-        ],
-        "url": "{{baseUrl}}/enrolments/{{enrolment}}/complete"
-      },
-      "name": "Complete enrolment",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/enrolments/{{enrolment}}/certificate"
-      },
-      "name": "Get certificate",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/users/me/certificates"
-      },
-      "name": "List certificates",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/users/me/completed-courses"
-      },
-      "name": "List completed courses",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "value": "Bearer {{token}}",
-            "type": "text",
-            "key": "Authorization"
-          }
-        ],
-        "url": "{{baseUrl}}/users/me/withdrawals"
-      },
-      "name": "List withdrawals",
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "exec": [
-              "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-            ],
-            "type": "text/javascript"
-          }
-        }
-      ],
-      "response": []
-    },
-    {
-      "name": "Member C",
+      "name": "12. Uploads, revisions, question bank, progress",
       "item": [
         {
-          "name": "List my consents",
+          "name": "Create run upload",
           "request": {
-            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
             "header": [
               {
-                "key": "Authorization",
-                "value": "Bearer {{token}}",
+                "key": "Content-Type",
+                "value": "application/json",
                 "type": "text"
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/users/me/consents",
+              "raw": "{{baseUrl}}/runs/{{qaRun}}/uploads",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
-                "api",
-                "v1",
-                "users",
-                "me",
-                "consents"
+                "runs",
+                "{{qaRun}}",
+                "uploads"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"size_bytes\":16,\"sha256\":\"{{uploadSha256}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = 'postman-fixture!';  // 16 bytes",
+                  "const h = CryptoJS.SHA256(body);",
+                  "pm.collectionVariables.set('uploadBody', body);",
+                  "pm.collectionVariables.set('uploadSha256', h.toString(CryptoJS.enc.Hex));",
+                  "pm.collectionVariables.set('partDigest', 'sha-256=:' + h.toString(CryptoJS.enc.Base64) + ':');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "const u = pm.response.json();",
+                  "pm.test('one part', function () { pm.expect(u.parts_total).to.eql(1); });",
+                  "pm.collectionVariables.set('upload', u.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Upload part",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/octet-stream",
+                "type": "text"
+              },
+              {
+                "key": "Content-Digest",
+                "value": "{{partDigest}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/uploads/{{upload}}/parts/1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "uploads",
+                "{{upload}}",
+                "parts",
+                "1"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{{uploadBody}}",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 204', function () { pm.response.to.have.status(204); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get upload",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/uploads/{{upload}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "uploads",
+                "{{upload}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('part 1 received', function () { pm.expect(pm.response.json().parts_received).to.include(1); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Complete upload",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/uploads/{{upload}}/complete",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "uploads",
+                "{{upload}}",
+                "complete"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('upload complete', function () { pm.expect(pm.response.json().status).to.eql('complete'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Append bundle revision",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs/{{qaRun}}/revisions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "{{qaRun}}",
+                "revisions"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"kind\":\"bundle\",\"upload_id\":\"{{upload}}\",\"note\":\"Postman test\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 202', function () { pm.response.to.have.status(202); });",
+                  "const j = pm.response.json();",
+                  "pm.test('queues revision.build', function () { pm.expect(j.kind).to.eql('revision.build'); });",
+                  "pm.collectionVariables.set('job', j.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Append with the same upload -> 409",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs/{{qaRun}}/revisions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "{{qaRun}}",
+                "revisions"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"kind\":\"bundle\",\"upload_id\":\"{{upload}}\",\"note\":\"Postman test\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 409', function () { pm.response.to.have.status(409); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete a used upload -> 409",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/uploads/{{upload}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "uploads",
+                "{{upload}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 409', function () { pm.response.to.have.status(409); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List revisions",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/runs/{{qaRun}}/revisions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "{{qaRun}}",
+                "revisions"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('has a revision', function () { pm.expect(pm.response.json().items).to.be.an('array').that.is.not.empty; });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get revision",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/runs/{{qaRun}}/revisions/1?include=manifest",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "{{qaRun}}",
+                "revisions",
+                "1"
+              ],
+              "query": [
+                {
+                  "key": "include",
+                  "value": "manifest"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('revision 1 with manifest', function () { const r = pm.response.json(); pm.expect(r.rev_no).to.eql(1); pm.expect(r).to.have.property('manifest'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get schedule",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/runs/{{qaRun}}/schedule",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "{{qaRun}}",
+                "schedule"
               ]
             }
           },
@@ -5633,15 +5498,1982 @@
           ]
         },
         {
-          "name": "Add consent (marketing grant)",
+          "name": "Get job",
           "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/jobs/{{job}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "jobs",
+                "{{job}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('is the revision job', function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('job')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create upload to delete",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
             "method": "POST",
             "header": [
               {
-                "key": "Authorization",
-                "value": "Bearer {{token}}",
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs/{{qaRun}}/uploads",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "{{qaRun}}",
+                "uploads"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"size_bytes\":16,\"sha256\":\"{{uploadSha256}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = 'postman-fixture!';  // 16 bytes",
+                  "const h = CryptoJS.SHA256(body);",
+                  "pm.collectionVariables.set('uploadBody', body);",
+                  "pm.collectionVariables.set('uploadSha256', h.toString(CryptoJS.enc.Hex));",
+                  "pm.collectionVariables.set('partDigest', 'sha-256=:' + h.toString(CryptoJS.enc.Base64) + ':');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "pm.collectionVariables.set('uploadToDelete', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete upload",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/uploads/{{uploadToDelete}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "uploads",
+                "{{uploadToDelete}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 204', function () { pm.response.to.have.status(204); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete upload again -> 204",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/uploads/{{uploadToDelete}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "uploads",
+                "{{uploadToDelete}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 204', function () { pm.response.to.have.status(204); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create question bank upload",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/courses/ml-foundations/question-bank/uploads",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "courses",
+                "ml-foundations",
+                "question-bank",
+                "uploads"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"size_bytes\":16,\"sha256\":\"{{uploadSha256}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = 'postman-fixture!';  // 16 bytes",
+                  "const h = CryptoJS.SHA256(body);",
+                  "pm.collectionVariables.set('uploadBody', body);",
+                  "pm.collectionVariables.set('uploadSha256', h.toString(CryptoJS.enc.Hex));",
+                  "pm.collectionVariables.set('partDigest', 'sha-256=:' + h.toString(CryptoJS.enc.Base64) + ':');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "pm.collectionVariables.set('qbUpload', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Upload question bank part",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/octet-stream",
                 "type": "text"
               },
+              {
+                "key": "Content-Digest",
+                "value": "{{partDigest}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/uploads/{{qbUpload}}/parts/1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "uploads",
+                "{{qbUpload}}",
+                "parts",
+                "1"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{{uploadBody}}",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 204', function () { pm.response.to.have.status(204); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Complete question bank upload",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/uploads/{{qbUpload}}/complete",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "uploads",
+                "{{qbUpload}}",
+                "complete"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('upload complete', function () { pm.expect(pm.response.json().status).to.eql('complete'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Build question bank",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/courses/ml-foundations/question-bank/versions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "courses",
+                "ml-foundations",
+                "question-bank",
+                "versions"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"upload_id\":\"{{qbUpload}}\",\"note\":\"Postman test\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 202', function () { pm.response.to.have.status(202); });",
+                  "pm.test('queues qb.build', function () { pm.expect(pm.response.json().kind).to.eql('qb.build'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get question bank (no worker yet) -> 404",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/courses/ml-foundations/question-bank",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "courses",
+                "ml-foundations",
+                "question-bank"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 404', function () { pm.response.to.have.status(404); });",
+                  "pm.test('no version yet', function () { pm.expect(pm.response.json().detail).to.eql('No question bank version exists yet.'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List question bank versions",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/courses/ml-foundations/question-bank/versions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "courses",
+                "ml-foundations",
+                "question-bank",
+                "versions"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get question bank version (no worker yet) -> 404",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{author}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/courses/ml-foundations/question-bank/versions/1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "courses",
+                "ml-foundations",
+                "question-bank",
+                "versions",
+                "1"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 404', function () { pm.response.to.have.status(404); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Fresh learner signs in",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('plLearner', 'dev:pm_p_' + Date.now());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Fresh learner on-boards",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/me/onboarding",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me",
+                "onboarding"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"date_of_birth\": \"2003-04-05\", \"consents\": [{\"purpose\": \"platform_use\", \"action\": \"grant\", \"notice_version\": \"https://github.com/coe-dsai-tilp/commons/blob/demo/notices/platform.md\", \"notice_sha256\": \"1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988\"}]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Enrol in a running run",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/runs/b71-001/enrolments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "b71-001",
+                "enrolments"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "pm.collectionVariables.set('enrolment', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List enrolment progress",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/enrolments/{{enrolment}}/progress",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "enrolments",
+                "{{enrolment}}",
+                "progress"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update item progress",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/enrolments/{{enrolment}}/progress/b71-001-01",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "enrolments",
+                "{{enrolment}}",
+                "progress",
+                "b71-001-01"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"state\":\"in_progress\",\"last_position\":17}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('in progress', function () { pm.expect(pm.response.json().state).to.eql('in_progress'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Progress never moves back",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/enrolments/{{enrolment}}/progress/b71-001-01",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "enrolments",
+                "{{enrolment}}",
+                "progress",
+                "b71-001-01"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"state\":\"not_started\",\"last_position\":2}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('still in progress', function () { pm.expect(pm.response.json().state).to.eql('in_progress'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Complete enrolment",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/enrolments/{{enrolment}}/complete",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "enrolments",
+                "{{enrolment}}",
+                "complete"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"mark_items_done\":false}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('completed', function () { pm.expect(pm.response.json().status).to.eql('completed'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Complete enrolment again -> 409",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/enrolments/{{enrolment}}/complete",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "enrolments",
+                "{{enrolment}}",
+                "complete"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 409', function () { pm.response.to.have.status(409); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get certificate (no worker yet) -> 404",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/enrolments/{{enrolment}}/certificate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "enrolments",
+                "{{enrolment}}",
+                "certificate"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 404', function () { pm.response.to.have.status(404); });",
+                  "pm.test('not issued yet', function () { pm.expect(pm.response.json().detail).to.eql('No certificate has been issued for this enrolment.'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List certificates",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/me/certificates",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me",
+                "certificates"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List completed courses",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/me/completed-courses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me",
+                "completed-courses"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('lists the completed course', function () { pm.expect(pm.response.json().items).to.have.lengthOf(1); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List withdrawals",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{plLearner}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/me/withdrawals",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me",
+                "withdrawals"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Member C",
+      "item": [
+        {
+          "name": "Fresh user signs in",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{mcToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const name = 'pm_c_' + Date.now();",
+                  "pm.collectionVariables.set('mcName', name);",
+                  "pm.collectionVariables.set('mcToken', 'dev:' + name);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const u = pm.response.json();",
+                  "pm.collectionVariables.set('targetUser', u.id);",
+                  "pm.collectionVariables.set('targetEmail', u.email);",
+                  "pm.test('email is set', function () { pm.expect(u.email).to.be.a('string'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Fresh user on-boards",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{mcToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/me/onboarding",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me",
+                "onboarding"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"date_of_birth\": \"2003-04-05\", \"consents\": [{\"purpose\": \"platform_use\", \"action\": \"grant\", \"notice_version\": \"https://github.com/coe-dsai-tilp/commons/blob/demo/notices/platform.md\", \"notice_sha256\": \"1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988\"}]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('on-boarding finished', function () { pm.expect(pm.response.json().onboarding.finished).to.be.true; });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get user by id",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{targetUser}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{targetUser}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('is the fresh user', function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('targetUser')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get user by id: no permission -> 404",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{stranger}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{targetUser}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{targetUser}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 404', function () { pm.response.to.have.status(404); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Search user by email",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "search"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"email\":\"{{targetEmail}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('finds the fresh user', function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('targetUser')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Lookup users",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/lookup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "lookup"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"ids\":[\"{{targetUser}}\"]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('lists the fresh user', function () { pm.expect(pm.response.text()).to.include(pm.collectionVariables.get('targetUser')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Suspend user",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{targetUser}}/suspend",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{targetUser}}",
+                "suspend"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"reason\":\"Postman test\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('status is suspended', function () { pm.expect(pm.response.json().status).to.eql('suspended'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Suspend again -> 409",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{targetUser}}/suspend",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{targetUser}}",
+                "suspend"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"reason\":\"Postman test\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 409', function () { pm.response.to.have.status(409); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Unsuspend user",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{targetUser}}/unsuspend",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{targetUser}}",
+                "unsuspend"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"reason\":\"Postman test\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('status is active', function () { pm.expect(pm.response.json().status).to.eql('active'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Identity correction",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{targetUser}}/identity-correction",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{targetUser}}",
+                "identity-correction"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"legal_name\":\"Corrected Name\",\"reason\":\"Postman test\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('legal name corrected', function () { pm.expect(pm.response.json().legal_name).to.eql('Corrected Name'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create role grants",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{orgAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/role-grants",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "role-grants"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"user\":\"{{targetUser}}\",\"roles\":[\"author\"],\"scope\":{\"type\":\"course\",\"id\":\"ml-foundations\"}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "const g = pm.response.json();",
+                  "pm.test('one author grant', function () { pm.expect(g).to.be.an('array').with.lengthOf(1); pm.expect(g[0].role).to.eql('author'); });",
+                  "pm.collectionVariables.set('grant', g[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List role grants (by user)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/role-grants?user={{targetUser}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "role-grants"
+              ],
+              "query": [
+                {
+                  "key": "user",
+                  "value": "{{targetUser}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('lists the grant', function () { pm.expect(pm.response.text()).to.include(pm.collectionVariables.get('grant')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get role grant",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{orgAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/role-grants/{{grant}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "role-grants",
+                "{{grant}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Search role grants",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/role-grants/search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "role-grants",
+                "search"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"filter\":{\"user\":\"{{targetUser}}\"}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('finds the grant', function () { pm.expect(pm.response.text()).to.include(pm.collectionVariables.get('grant')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "End role grant",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{orgAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/role-grants/{{grant}}/end",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "role-grants",
+                "{{grant}}",
+                "end"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"reason\":\"Postman test\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "End role grant again -> 409",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{orgAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/role-grants/{{grant}}/end",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "role-grants",
+                "{{grant}}",
+                "end"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"reason\":\"Postman test\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 409', function () { pm.response.to.have.status(409); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List my consents",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{mcToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/me/consents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me",
+                "consents"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const m = pm.response.json().state.find(function (s) { return s.purpose === 'marketing'; });",
+                  "pm.test('marketing notice offered', function () { pm.expect(m && m.current_notice).to.be.an('object'); });",
+                  "pm.collectionVariables.set('noticeVersion', m.current_notice.notice_version);",
+                  "pm.collectionVariables.set('noticeSha256', m.current_notice.notice_sha256);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Add consent (marketing grant)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{mcToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
               {
                 "key": "Content-Type",
                 "value": "application/json",
@@ -5654,8 +7486,6 @@
                 "{{baseUrl}}"
               ],
               "path": [
-                "api",
-                "v1",
                 "users",
                 "me",
                 "consents"
@@ -5677,7 +7507,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });"
+                  "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('marketing consent recorded', function () { pm.expect(pm.response.json().purpose).to.eql('marketing'); });"
                 ]
               }
             }
@@ -5686,22 +7517,24 @@
         {
           "name": "List my notices",
           "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{mcToken}}",
+                  "type": "string"
+                }
+              ]
+            },
             "method": "GET",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{token}}",
-                "type": "text"
-              }
-            ],
+            "header": [],
             "url": {
               "raw": "{{baseUrl}}/users/me/notices",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
-                "api",
-                "v1",
                 "users",
                 "me",
                 "notices"
@@ -5714,7 +7547,10 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "const items = pm.response.json().items;",
+                  "pm.test('has a notice', function () { pm.expect(items).to.be.an('array').that.is.not.empty; });",
+                  "pm.collectionVariables.set('notice', items[0].id);"
                 ]
               }
             }
@@ -5723,13 +7559,18 @@
         {
           "name": "Mark notice read",
           "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{mcToken}}",
+                  "type": "string"
+                }
+              ]
+            },
             "method": "POST",
             "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{token}}",
-                "type": "text"
-              },
               {
                 "key": "Content-Type",
                 "value": "application/json",
@@ -5742,8 +7583,6 @@
                 "{{baseUrl}}"
               ],
               "path": [
-                "api",
-                "v1",
                 "users",
                 "me",
                 "notices",
@@ -5774,15 +7613,20 @@
           ]
         },
         {
-          "name": "Request erasure",
+          "name": "Mark notice read: another user's -> 404",
           "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{stranger}}",
+                  "type": "string"
+                }
+              ]
+            },
             "method": "POST",
             "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{token}}",
-                "type": "text"
-              },
               {
                 "key": "Content-Type",
                 "value": "application/json",
@@ -5790,21 +7634,21 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/users/me/erasure",
+              "raw": "{{baseUrl}}/users/me/notices/{{notice}}/read",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
-                "api",
-                "v1",
                 "users",
                 "me",
-                "erasure"
+                "notices",
+                "{{notice}}",
+                "read"
               ]
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"confirm_irreversible\":true}",
+              "raw": "{}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -5818,588 +7662,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('returns HTTP 202', function () { pm.response.to.have.status(202); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Get user by id",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/users/{{targetUser}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "users",
-                "{{targetUser}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Search user by email",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/users/search",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "users",
-                "search"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\"email\":\"{{targetEmail}}\"}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Lookup users",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/users/lookup",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "users",
-                "lookup"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\"ids\":[\"{{targetUser}}\"]}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Suspend user",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/users/{{targetUser}}/suspend",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "users",
-                "{{targetUser}}",
-                "suspend"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\"reason\":\"Postman test\"}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Unsuspend user",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/users/{{targetUser}}/unsuspend",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "users",
-                "{{targetUser}}",
-                "unsuspend"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\"reason\":\"Postman test\"}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Identity correction",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/users/{{targetUser}}/identity-correction",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "users",
-                "{{targetUser}}",
-                "identity-correction"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\"legal_name\":\"Corrected Name\",\"reason\":\"Postman test\"}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Create role grants",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/role-grants",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "role-grants"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\"user\":\"{{targetUser}}\",\"roles\":[\"author\"],\"scope\":{\"type\":\"course\",\"id\":\"{{course}}\"},\"valid_from\":null,\"valid_to\":null}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "List role grants (bot subset)",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/role-grants?user={{targetUser}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "role-grants?user={{targetUser}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Get role grant",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/role-grants/{{grant}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "role-grants",
-                "{{grant}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Search role grants",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/role-grants/search",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "role-grants",
-                "search"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\"filter\":{\"user\":\"{{targetUser}}\"}}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "End role grant",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/role-grants/{{grant}}/end",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "role-grants",
-                "{{grant}}",
-                "end"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\"reason\":\"Postman test\"}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "List roles",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{token}}",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/roles",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "roles"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Get role",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{token}}",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/roles/{{roleName}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "roles",
-                "{{roleName}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                  "pm.test('returns HTTP 404', function () { pm.response.to.have.status(404); });"
                 ]
               }
             }
@@ -6408,13 +7671,18 @@
         {
           "name": "Create role",
           "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
             "method": "POST",
             "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
               {
                 "key": "Content-Type",
                 "value": "application/json",
@@ -6427,8 +7695,6 @@
                 "{{baseUrl}}"
               ],
               "path": [
-                "api",
-                "v1",
                 "roles"
               ]
             },
@@ -6444,6 +7710,15 @@
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('roleName', 'pm_role_' + Date.now());"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
@@ -6455,23 +7730,153 @@
           ]
         },
         {
-          "name": "Replace role permissions",
+          "name": "Create role: no permission -> 403",
           "request": {
-            "method": "PUT",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{stranger}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
             "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
               {
                 "key": "Content-Type",
                 "value": "application/json",
                 "type": "text"
-              },
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/roles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"name\":\"{{roleName}}_x\",\"permissions\":[\"content.read\"]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 403', function () { pm.response.to.have.status(403); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List roles",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/roles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('lists the new role', function () { pm.expect(pm.response.text()).to.include(pm.collectionVariables.get('roleName')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get role",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/roles/{{roleName}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles",
+                "{{roleName}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.collectionVariables.set('roleETag', pm.response.headers.get('ETag'));",
+                  "pm.test('has an ETag', function () { pm.expect(pm.response.headers.get('ETag')).to.be.a('string'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Replace role permissions: no If-Match -> 428",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [
               {
-                "key": "If-Match",
-                "value": "{{roleETag}}",
+                "key": "Content-Type",
+                "value": "application/json",
                 "type": "text"
               }
             ],
@@ -6481,8 +7886,6 @@
                 "{{baseUrl}}"
               ],
               "path": [
-                "api",
-                "v1",
                 "roles",
                 "{{roleName}}"
               ]
@@ -6503,7 +7906,145 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                  "pm.test('returns HTTP 428', function () { pm.response.to.have.status(428); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Replace role permissions",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{platformAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "If-Match",
+                "value": "{{roleETag}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/roles/{{roleName}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles",
+                "{{roleName}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"permissions\":[\"content.read\",\"role.read\"]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('two permissions', function () { pm.expect(pm.response.json().permissions).to.have.lengthOf(2); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get QA course (finds its Org)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{orgAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/courses/ml-foundations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "courses",
+                "ml-foundations"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.collectionVariables.set('org', pm.response.json().org.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get org",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{orgAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/orgs/{{org}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orgs",
+                "{{org}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.collectionVariables.set('orgName', pm.response.json().name);",
+                  "pm.collectionVariables.set('orgETag', pm.response.headers.get('ETag'));"
                 ]
               }
             }
@@ -6512,13 +8053,18 @@
         {
           "name": "Patch org",
           "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{orgAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
             "method": "PATCH",
             "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
               {
                 "key": "Content-Type",
                 "value": "application/merge-patch+json",
@@ -6536,8 +8082,6 @@
                 "{{baseUrl}}"
               ],
               "path": [
-                "api",
-                "v1",
                 "orgs",
                 "{{org}}"
               ]
@@ -6558,44 +8102,53 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('renamed', function () { pm.expect(pm.response.json().name).to.eql('Renamed Org'); });",
+                  "pm.collectionVariables.set('orgETag', pm.response.headers.get('ETag'));"
                 ]
               }
             }
           ]
         },
         {
-          "name": "Create course",
+          "name": "Patch org: stale If-Match -> 412",
           "request": {
-            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{orgAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PATCH",
             "header": [
               {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
+                "key": "Content-Type",
+                "value": "application/merge-patch+json",
                 "type": "text"
               },
               {
-                "key": "Content-Type",
-                "value": "application/json",
+                "key": "If-Match",
+                "value": "\"stale\"",
                 "type": "text"
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/orgs/{{org}}/courses",
+              "raw": "{{baseUrl}}/orgs/{{org}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
-                "api",
-                "v1",
                 "orgs",
-                "{{org}}",
-                "courses"
+                "{{org}}"
               ]
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"slug\":\"{{courseSlug}}\",\"title\":\"Postman Course\",\"summary\":\"s\",\"meta\":{}}",
+              "raw": "{\"name\":\"Stale\"}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -6609,7 +8162,131 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });"
+                  "pm.test('returns HTTP 412', function () { pm.response.to.have.status(412); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Restore org name",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{orgAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/merge-patch+json",
+                "type": "text"
+              },
+              {
+                "key": "If-Match",
+                "value": "{{orgETag}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orgs/{{org}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orgs",
+                "{{org}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"name\":\"{{orgName}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('name restored', function () { pm.expect(pm.response.json().name).to.eql(pm.collectionVariables.get('orgName')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create course",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{orgAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orgs/{{org}}/courses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orgs",
+                "{{org}}",
+                "courses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"slug\":\"{{course}}\",\"title\":\"Postman Course\",\"summary\":\"s\",\"meta\":{}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('course', 'pm-course-' + Date.now());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('slug kept', function () { pm.expect(pm.response.json().slug).to.eql(pm.collectionVariables.get('course')); });",
+                  "pm.collectionVariables.set('courseETag', pm.response.headers.get('ETag'));"
                 ]
               }
             }
@@ -6618,6 +8295,9 @@
         {
           "name": "Search courses",
           "request": {
+            "auth": {
+              "type": "noauth"
+            },
             "method": "POST",
             "header": [
               {
@@ -6632,8 +8312,6 @@
                 "{{baseUrl}}"
               ],
               "path": [
-                "api",
-                "v1",
                 "courses",
                 "search"
               ]
@@ -6663,13 +8341,18 @@
         {
           "name": "Patch course",
           "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{orgAdmin}}",
+                  "type": "string"
+                }
+              ]
+            },
             "method": "PATCH",
             "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{adminToken}}",
-                "type": "text"
-              },
               {
                 "key": "Content-Type",
                 "value": "application/merge-patch+json",
@@ -6687,8 +8370,6 @@
                 "{{baseUrl}}"
               ],
               "path": [
-                "api",
-                "v1",
                 "courses",
                 "{{course}}"
               ]
@@ -6709,7 +8390,117 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });"
+                  "pm.test('returns HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('retitled', function () { pm.expect(pm.response.json().title).to.eql('Postman Course Retitled'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Request erasure",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{mcToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/me/erasure",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me",
+                "erasure"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"confirm_irreversible\":true}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 202', function () { pm.response.to.have.status(202); });",
+                  "pm.test('queues user.erasure', function () { pm.expect(pm.response.json().kind).to.eql('user.erasure'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Request erasure again -> 409",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{mcToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/me/erasure",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me",
+                "erasure"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"confirm_irreversible\":true}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('returns HTTP 409', function () { pm.response.to.have.status(409); });"
                 ]
               }
             }

@@ -31,7 +31,7 @@ func canPlatform(ctx context.Context, q db.Q, userID, perm string) (bool, error)
 // over u.id as a member of that Org. Membership is an active grant at the Org,
 // or at one of its Courses or Runs (data-model.md names Org and Run; Courses
 // and "active" were decided on 2026-12-23).
-const orgMemberRead = `EXISTS (
+var orgMemberRead = `EXISTS (
 	SELECT 1 FROM role_grant m
 	  LEFT JOIN run mr ON m.scope_type = 'run' AND mr.id = m.scope_id
 	  LEFT JOIN course mc ON mc.id = CASE m.scope_type WHEN 'course' THEN m.scope_id ELSE mr.course_id END
@@ -39,8 +39,8 @@ const orgMemberRead = `EXISTS (
 	   AND m.scope_type IN ('org', 'course', 'run')
 	   AND m.valid_from <= now()
 	   AND (m.valid_to IS NULL OR now() < m.valid_to)
-	   AND access_check($2, 'user.read', ARRAY['org', 'platform'],
-	     ARRAY[CASE m.scope_type WHEN 'org' THEN m.scope_id ELSE mc.org_id END, NULL]::uuid[]))`
+	   AND access_check($2, 'user.read',
+	     ` + authz.OrgChainSQL("CASE m.scope_type WHEN 'org' THEN m.scope_id ELSE mc.org_id END") + `))`
 
 // canReadUser reports user.read over the User.
 func canReadUser(ctx context.Context, q db.Q, callerID, userID string) (bool, error) {
@@ -322,8 +322,8 @@ func (h *Handlers) LookupUsers(w http.ResponseWriter, r *http.Request) error {
 				       LEFT JOIN run ru ON g.scope_type = 'run' AND ru.id = g.scope_id
 				       LEFT JOIN course c ON c.id = CASE g.scope_type WHEN 'course' THEN g.scope_id ELSE ru.course_id END
 				      WHERE g.user_id = u.id
-				        AND access_check($2, 'role.read', ARRAY['run', 'course', 'org', 'platform'],
-				          ARRAY[ru.id, c.id, CASE g.scope_type WHEN 'org' THEN g.scope_id ELSE c.org_id END, NULL]::uuid[])))`,
+				        AND access_check($2, 'role.read',
+				          `+authz.RunChainSQL("ru.id", "c.id", "CASE g.scope_type WHEN 'org' THEN g.scope_id ELSE c.org_id END")+`)))`,
 				ids, caller.User.ID)
 		}
 		if err != nil {
