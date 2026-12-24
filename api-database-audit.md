@@ -49,9 +49,27 @@ Further prerequisites and sequence issues:
 
 To rerun this portion properly, the collection needs setup scripts that capture response IDs, a valid small upload fixture and matching digests, an S3-compatible local store and bucket, and a corrected order or separate uploads for deletion versus revision building.
 
+## Migration handover context
+
+The following status and required migration work were provided by the user; they were not independently verified during this endpoint test run.
+
+- The API currently has five temporary migration files for changes that were missing from Core.
+- Those changes have been rewritten as four migrations in `pgdb`: display name, guardian email, forum notices, and additional audit actions.
+- `access_check()` is not in `pgdb`. The API and RBAC currently have different versions, so the authoritative version needs to be chosen before moving it. Keep it in a separate migration file for now.
+- `display_name` has a default because the first-platform-admin bootstrap script fails without one.
+- Reported checks pass on PostgreSQL 16 and 18 for Core, search, and RBAC, and the API's own tests pass when `access_check()` remains separate.
+
+When the API adopts the new migrations:
+
+1. Remove the API's five temporary migration files.
+2. Keep `access_check()` in its own migration file until the API/RBAC version is agreed.
+3. Recreate any database that has already run the five temporary API migrations; do not try to layer the replacement migrations over that state.
+4. Update the relevant `commons` documentation as listed in its `HANDOVER.md`.
+
 ## Next steps
 
 1. Repair the remaining Postman request definitions and missing setup/response-variable scripts without changing or skipping expected assertions.
 2. Add the upload fixture and matching checksums.
 3. Start/configure a local S3-compatible store and bucket, and keep uploads needed by revision tests complete and unused until the revision request.
-4. Rerun the collection after resetting the QA Run. Report the new assertion totals and any remaining failures.
+4. Coordinate the API migration switch using the handover steps above.
+5. Rerun the collection after resetting the QA Run. Report the new assertion totals and any remaining failures.
