@@ -276,6 +276,13 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 						INSERT INTO enrolment (user_id, run_id, joined_rev, status, source)
 						VALUES ($1, $2, $3, 'enrolled', 'admin') RETURNING id`,
 						req.User, scopeID, currentRev).Scan(&eid); err != nil {
+						// The SELECT above found no row, but enrolment is unique on
+						// (user_id, run_id): a concurrent grant got there first, or
+						// the row is hidden from this caller by RLS. Either way the
+						// user is already enrolled: 409, not 500.
+						if db.IsUniqueViolation(err) {
+							return web.Problem(web.AlreadyEnrolled, "The user is already enrolled in this run.")
+						}
 						return err
 					}
 					if err := audit.Write(ctx, tx, audit.Event{

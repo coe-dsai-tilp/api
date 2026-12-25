@@ -28,8 +28,12 @@ func Caller(ctx context.Context) *Principal {
 	return p
 }
 
-// WithCaller puts a caller in the context. For tests.
+// WithCaller puts a caller in the context, and their User id for the
+// database (db.WithUser), so queries made with this context pass rbac's RLS.
 func WithCaller(ctx context.Context, p *Principal) context.Context {
+	if p != nil && p.User != nil {
+		ctx = db.WithUser(ctx, p.User.ID)
+	}
 	return context.WithValue(ctx, ctxKey{}, p)
 }
 

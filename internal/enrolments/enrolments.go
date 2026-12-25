@@ -163,6 +163,10 @@ func (h *Handlers) Enrol(w http.ResponseWriter, r *http.Request) error {
 				UPDATE enrolment SET status = 'enrolled', enrolled_at = now(), joined_rev = $2, source = 'self'
 				 WHERE id = $1`, existingID, run.CurrentRev)
 		}
+		if db.IsUniqueViolation(err) {
+			// A concurrent enrolment of the same User in this Run won.
+			return web.Problem(web.AlreadyEnrolled, "You are already enrolled in this run.")
+		}
 		if err != nil {
 			return err
 		}
