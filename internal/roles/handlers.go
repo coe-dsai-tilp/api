@@ -234,78 +234,55 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 		}
 
 		for _, roleName := range req.Roles {
-			var roleID string
-			if err := tx.QueryRow(ctx, `SELECT id FROM role WHERE name = $1`, roleName).Scan(&roleID); err != nil {
-				if db.NotFound(err) {
-					return web.InvalidField("/roles", "Unknown role: %s", roleName)
-				}
-				return err
-			}
-
 			var grantID string
-			if err := tx.QueryRow(ctx, `
-				INSERT INTO role_grant (user_id, role_id, scope_type, scope_id, valid_from, valid_to, granted_by)
-				VALUES ($1, $2, $3, $4::uuid, $5, $6, $7)
-				RETURNING id`, req.User, roleID, req.Scope.Type, scopeParam, validFrom, validTo, caller.ID,
-			).Scan(&grantID); err != nil {
-				var pe *pgconn.PgError
-				if errors.As(err, &pe) && pe.ConstraintName == "role_grant_user_id_fkey" {
-					return web.InvalidField("/user", "No such user.")
+			if roleName == "learner" {
+				// Flow 4: a learner grant on a run creates or reactivates the
+				// Enrolment. Core's grant_run_learner does both, checks
+				// role.grant:learner and an active Enrolment, and writes the
+				// AuditEvents.
+				err := tx.QueryRow(ctx, `
+					SELECT grant_id FROM grant_run_learner($1, $2, $3, $4, nullif($5, '')::inet, nullif($6, ''))`,
+					req.User, scopeID, validFrom, validTo, web.ClientIP(ctx), web.RequestID(ctx)).Scan(&grantID)
+				if msg, _, ok := db.Raised(err); ok {
+					switch msg {
+					case "already-enrolled":
+						return web.Problem(web.AlreadyEnrolled, "The user is already enrolled in this run.")
+					case "user-not-ready":
+						return web.InvalidField("/user", "No such user, or the user is suspended or has not finished on-boarding.")
+					}
 				}
-				return err
+				if err != nil {
+					return err
+				}
+			} else {
+				var roleID string
+				if err := tx.QueryRow(ctx, `SELECT id FROM role WHERE name = $1`, roleName).Scan(&roleID); err != nil {
+					if db.NotFound(err) {
+						return web.InvalidField("/roles", "Unknown role: %s", roleName)
+					}
+					return err
+				}
+				if err := tx.QueryRow(ctx, `
+					INSERT INTO role_grant (user_id, role_id, scope_type, scope_id, valid_from, valid_to, granted_by)
+					VALUES ($1, $2, $3, $4::uuid, $5, $6, $7)
+					RETURNING id`, req.User, roleID, req.Scope.Type, scopeParam, validFrom, validTo, caller.ID,
+				).Scan(&grantID); err != nil {
+					var pe *pgconn.PgError
+					if errors.As(err, &pe) && pe.ConstraintName == "role_grant_user_id_fkey" {
+						return web.InvalidField("/user", "No such user.")
+					}
+					return err
+				}
+				if err := audit.Write(ctx, tx, audit.Event{
+					Actor: caller.ID, Action: "role.grant", ObjectType: "role_grant", ObjectID: grantID,
+					OrgID: orgID, RunID: runIDForAudit,
+					Detail: map[string]any{"role": roleName, "scope_type": req.Scope.Type, "user": req.User},
+				}); err != nil {
+					return err
+				}
 			}
 
 			if err := jobs.SyncRepoGrant(ctx, tx, caller.ID, req.User, roleName, req.Scope.Type, scopeID); err != nil {
-				return err
-			}
-
-			// Flow 4: granting learner on a run creates or reactivates the Enrolment.
-			if roleName == "learner" && req.Scope.Type == "run" {
-				var currentRev *int
-				if err := tx.QueryRow(ctx, `SELECT current_rev FROM run WHERE id = $1`, scopeID).Scan(&currentRev); err != nil {
-					return err
-				}
-				var existingID, existingStatus string
-				err := tx.QueryRow(ctx, `SELECT id, status FROM enrolment WHERE user_id = $1 AND run_id = $2 FOR UPDATE`, req.User, scopeID).Scan(&existingID, &existingStatus)
-				if existingStatus == "enrolled" || existingStatus == "completed" {
-					return web.Problem(web.AlreadyEnrolled, "The user is already enrolled in this run.")
-				}
-				if db.NotFound(err) {
-					var eid string
-					if err := tx.QueryRow(ctx, `
-						INSERT INTO enrolment (user_id, run_id, joined_rev, status, source)
-						VALUES ($1, $2, $3, 'enrolled', 'admin') RETURNING id`,
-						req.User, scopeID, currentRev).Scan(&eid); err != nil {
-						return err
-					}
-					if err := audit.Write(ctx, tx, audit.Event{
-						Actor: caller.ID, Action: "enrolment.create", ObjectType: "enrolment", ObjectID: eid,
-						OrgID: orgID, RunID: runIDForAudit, Detail: map[string]any{"source": "admin"},
-					}); err != nil {
-						return err
-					}
-				} else if err == nil {
-					if _, err := tx.Exec(ctx, `
-						UPDATE enrolment SET status = 'enrolled', enrolled_at = now(), joined_rev = $2, source = 'admin'
-						 WHERE id = $1`, existingID, currentRev); err != nil {
-						return err
-					}
-					if err := audit.Write(ctx, tx, audit.Event{
-						Actor: caller.ID, Action: "enrolment.reactivate", ObjectType: "enrolment", ObjectID: existingID,
-						OrgID: orgID, RunID: runIDForAudit, Detail: map[string]any{"source": "admin"},
-					}); err != nil {
-						return err
-					}
-				} else {
-					return err
-				}
-			}
-
-			if err := audit.Write(ctx, tx, audit.Event{
-				Actor: caller.ID, Action: "role.grant", ObjectType: "role_grant", ObjectID: grantID,
-				OrgID: orgID, RunID: runIDForAudit,
-				Detail: map[string]any{"role": roleName, "scope_type": req.Scope.Type, "user": req.User},
-			}); err != nil {
 				return err
 			}
 
@@ -543,50 +520,42 @@ func (h *Handlers) EndGrant(w http.ResponseWriter, r *http.Request) error {
 			return web.Problem(web.NotFound, "No such role grant.")
 		}
 
-		var ended bool
-		if err := tx.QueryRow(ctx, `SELECT coalesce(valid_to <= now(), false) FROM role_grant WHERE id = $1 FOR UPDATE`, id).Scan(&ended); err != nil {
-			return err
-		}
-		if ended {
-			return web.Problem(web.InvalidTransition, "This grant has already ended.")
-		}
-
-		if _, err := tx.Exec(ctx, `
-			UPDATE role_grant SET valid_to = greatest(now(), valid_from)
-			 WHERE id = $1`, id); err != nil {
-			return err
-		}
-		if err := jobs.SyncRepoGrant(ctx, tx, caller.ID, g.User, g.Role, g.Scope.Type, scopeID); err != nil {
-			return err
-		}
-
-		var runIDForAudit string
-		if g.Scope.Type == "run" {
-			runIDForAudit = scopeID
-		}
-
-		// Flow 4: ending a learner grant withdraws the active enrolment.
 		if g.Role == "learner" && g.Scope.Type == "run" {
-			var eid, status string
-			err := tx.QueryRow(ctx, `SELECT id, status FROM enrolment WHERE user_id = $1 AND run_id = $2 FOR UPDATE`,
-				g.User, scopeID).Scan(&eid, &status)
-			if err == nil && (status == "enrolled" || status == "completed") {
-				if _, err := tx.Exec(ctx, `UPDATE enrolment SET status = 'removed' WHERE id = $1`, eid); err != nil {
-					return err
-				}
-				if err := audit.Write(ctx, tx, audit.Event{
-					Actor: caller.ID, Action: "enrolment.remove", ObjectType: "enrolment", ObjectID: eid,
-					OrgID: orgID, RunID: runIDForAudit, Detail: map[string]any{"from": status, "reason": reason},
-				}); err != nil {
-					return err
-				}
+			// Flow 4: ending a learner grant removes the active Enrolment.
+			// Core's end_run_learner does both and writes the AuditEvents.
+			_, err := tx.Exec(ctx, `SELECT end_run_learner($1, $2, nullif($3, '')::inet, nullif($4, ''))`,
+				id, reason, web.ClientIP(ctx), web.RequestID(ctx))
+			if msg, _, ok := db.Raised(err); ok && msg == "invalid-transition" {
+				return web.Problem(web.InvalidTransition, "This grant has already ended.")
+			}
+			if err != nil {
+				return err
+			}
+		} else {
+			var ended bool
+			if err := tx.QueryRow(ctx, `SELECT coalesce(valid_to <= now(), false) FROM role_grant WHERE id = $1 FOR UPDATE`, id).Scan(&ended); err != nil {
+				return err
+			}
+			if ended {
+				return web.Problem(web.InvalidTransition, "This grant has already ended.")
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE role_grant SET valid_to = greatest(now(), valid_from)
+				 WHERE id = $1`, id); err != nil {
+				return err
+			}
+			var runIDForAudit string
+			if g.Scope.Type == "run" {
+				runIDForAudit = scopeID
+			}
+			if err := audit.Write(ctx, tx, audit.Event{
+				Actor: caller.ID, Action: "role.revoke", ObjectType: "role_grant", ObjectID: id,
+				OrgID: orgID, RunID: runIDForAudit, Detail: map[string]any{"role": g.Role, "reason": reason},
+			}); err != nil {
+				return err
 			}
 		}
-
-		if err := audit.Write(ctx, tx, audit.Event{
-			Actor: caller.ID, Action: "role.revoke", ObjectType: "role_grant", ObjectID: id,
-			OrgID: orgID, RunID: runIDForAudit, Detail: map[string]any{"role": g.Role, "reason": reason},
-		}); err != nil {
+		if err := jobs.SyncRepoGrant(ctx, tx, caller.ID, g.User, g.Role, g.Scope.Type, scopeID); err != nil {
 			return err
 		}
 

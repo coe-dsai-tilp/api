@@ -33,6 +33,7 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	}
 	cfg.ConnConfig.RuntimeParams["timezone"] = "Asia/Kolkata"
 	cfg.ConnConfig.RuntimeParams["application_name"] = "commons-api"
+	cfg.PrepareConn = setUserOnAcquire
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -42,6 +43,31 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("database: %w", err)
 	}
 	return pool, nil
+}
+
+type userKey struct{}
+
+// WithUser records the signed-in User's id in ctx. Every connection
+// acquired with that ctx, for a transaction or a single query, gets it as
+// commons.user_id, which rbac's row-level security reads through core_uid().
+func WithUser(ctx context.Context, userID string) context.Context {
+	return context.WithValue(ctx, userKey{}, userID)
+}
+
+// UserID returns the id WithUser recorded, or "" for an anonymous call.
+func UserID(ctx context.Context) string {
+	id, _ := ctx.Value(userKey{}).(string)
+	return id
+}
+
+// setUserOnAcquire sets commons.user_id for the session on every acquire,
+// to the caller's id or to "" (core_uid() reads "" as no User). Setting it
+// every time means a pooled connection never keeps the previous caller's id.
+func setUserOnAcquire(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	if _, err := conn.Exec(ctx, `SELECT pg_catalog.set_config('commons.user_id', $1, false)`, UserID(ctx)); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Tx runs fn in a transaction and commits if fn returns nil.
@@ -73,6 +99,9 @@ func MapError(err error) error {
 			}
 		}
 		return web.Problem(web.ItemIDsInUse, "This revision removes item ids already referenced by progress or attempts.").With("item_ids", ids)
+	}
+	if p := mapRaised(err); p != nil {
+		return p
 	}
 	return err
 }

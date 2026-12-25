@@ -95,21 +95,19 @@ func (h *Handlers) ListNotices(w http.ResponseWriter, r *http.Request) error {
 // Sets read_at on a notice owned by the caller. Returns 204.
 func (h *Handlers) MarkNoticeRead(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	caller := auth.Caller(ctx)
 	noticeID := r.PathValue("id")
 	if !catalogue.IsUUID(noticeID) {
 		return web.Problem(web.NotFound, "Notice not found.")
 	}
 
 	err := db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			UPDATE notice
-			   SET read_at = coalesce(read_at, now())
-			 WHERE id = $1 AND user_id = $2`, noticeID, caller.User.ID)
-		if err != nil {
+		// Core's mark_notice_read finds the Notice by the caller's
+		// commons.user_id, so caller.User.ID is not passed.
+		var found bool
+		if err := tx.QueryRow(ctx, `SELECT mark_notice_read($1)`, noticeID).Scan(&found); err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
+		if !found {
 			// Return 404 both when it doesn't exist and when it belongs to someone else.
 			return web.Problem(web.NotFound, "Notice not found.")
 		}

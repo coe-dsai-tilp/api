@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/coe-dsai-tilp/api/internal/audit"
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/catalogue"
 	"github.com/coe-dsai-tilp/api/internal/db"
@@ -28,9 +27,6 @@ type Handlers struct {
 	Log         *slog.Logger
 	UploadStore uploads.Store
 }
-
-// Active statuses hold a seat and a learner grant.
-var activeStatuses = []string{"enrolled", "completed"}
 
 type progressSummary struct {
 	Done       int `json:"done"`
@@ -97,9 +93,8 @@ func (h *Handlers) Enrol(w http.ResponseWriter, r *http.Request) error {
 	var enrolmentID string
 	reactivated := false
 	err := db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
-		// Step 2. Locking the Run row serialises enrolments in it, so the
-		// capacity check cannot race.
-		run, err := catalogue.VisibleRun(ctx, tx, caller.ID, r.PathValue("run"), true)
+		// Step 2. enrol_self locks the Run itself, so the seat count cannot race.
+		run, err := catalogue.VisibleRun(ctx, tx, caller.ID, r.PathValue("run"), false)
 		if err != nil {
 			return err
 		}
@@ -124,70 +119,19 @@ func (h *Handlers) Enrol(w http.ResponseWriter, r *http.Request) error {
 			return p
 		}
 
-		// Step 4 before 3, so a learner already in a full Run hears the
-		// more useful answer.
-		var existingID, existingStatus string
-		err = tx.QueryRow(ctx, `SELECT id, status FROM enrolment WHERE user_id = $1 AND run_id = $2 FOR UPDATE`,
-			caller.ID, run.ID).Scan(&existingID, &existingStatus)
-		if err != nil && !db.NotFound(err) {
-			return err
-		}
-		if existingStatus == "enrolled" || existingStatus == "completed" {
+		// Steps 3 to 7 are Core's enrol_self: it locks the Run, checks the
+		// window, an active Enrolment (before capacity, so a learner already
+		// in a full Run hears the more useful answer) and the seats, makes or
+		// reactivates the Enrolment, gives the learner grant and writes the
+		// AuditEvents. The window was checked above only for a fuller answer.
+		err = tx.QueryRow(ctx, `
+			SELECT enrolment_id, reactivated FROM enrol_self($1, nullif($2, '')::inet, nullif($3, ''))`,
+			run.ID, web.ClientIP(ctx), web.RequestID(ctx)).Scan(&enrolmentID, &reactivated)
+		if msg, detail, ok := db.Raised(err); ok && msg == "already-enrolled" {
 			return web.Problem(web.AlreadyEnrolled, "You are already enrolled in this run.").
-				With("enrolment", map[string]string{"id": existingID, "href": "/api/v1/enrolments/" + existingID})
+				With("enrolment", map[string]string{"id": detail, "href": "/api/v1/enrolments/" + detail})
 		}
-
-		// Step 3.
-		if run.Capacity != nil {
-			var n int
-			if err := tx.QueryRow(ctx, `SELECT count(*) FROM enrolment WHERE run_id = $1 AND status = ANY($2)`,
-				run.ID, activeStatuses).Scan(&n); err != nil {
-				return err
-			}
-			if n >= *run.Capacity {
-				return web.Problem(web.RunFull, "This run has reached its capacity.")
-			}
-		}
-
-		// Step 5. (user_id, run_id) is unique, so a withdrawn or removed
-		// Enrolment is reactivated: same row, progress kept.
-		action := "enrolment.create"
-		if existingID == "" {
-			err = tx.QueryRow(ctx, `
-				INSERT INTO enrolment (user_id, run_id, joined_rev, status, source)
-				VALUES ($1, $2, $3, 'enrolled', 'self') RETURNING id`,
-				caller.ID, run.ID, run.CurrentRev).Scan(&enrolmentID)
-		} else {
-			reactivated, action, enrolmentID = true, "enrolment.reactivate", existingID
-			_, err = tx.Exec(ctx, `
-				UPDATE enrolment SET status = 'enrolled', enrolled_at = now(), joined_rev = $2, source = 'self'
-				 WHERE id = $1`, existingID, run.CurrentRev)
-		}
-		if err != nil {
-			return err
-		}
-
-		// Step 6. granted_by is the User themselves _(assumed)_.
-		var grantID string
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO role_grant (user_id, role_id, scope_type, scope_id, granted_by)
-			SELECT $1, id, 'run', $2, $1 FROM role WHERE name = 'learner'
-			RETURNING id`, caller.ID, run.ID).Scan(&grantID); err != nil {
-			return err
-		}
-
-		// Step 7.
-		if err := audit.Write(ctx, tx, audit.Event{
-			Actor: caller.ID, Action: action, ObjectType: "enrolment", ObjectID: enrolmentID,
-			OrgID: run.OrgID, RunID: run.ID, Detail: map[string]any{"source": "self"},
-		}); err != nil {
-			return err
-		}
-		return audit.Write(ctx, tx, audit.Event{
-			Actor: caller.ID, Action: "role.grant", ObjectType: "role_grant", ObjectID: grantID,
-			OrgID: run.OrgID, RunID: run.ID,
-			Detail: map[string]any{"role": "learner", "scope_type": "run", "user": caller.ID},
-		})
+		return err
 	})
 	if err != nil {
 		return err
@@ -250,56 +194,14 @@ func (h *Handlers) Withdraw(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		var status, runID, orgID string
-		if err := tx.QueryRow(ctx, `
-			SELECT e.status, e.run_id, ru.org_id FROM enrolment e JOIN run ru ON ru.id = e.run_id
-			 WHERE e.id = $1 FOR UPDATE OF e`, e.ID).Scan(&status, &runID, &orgID); err != nil {
-			return err
+		// Core's withdraw_self ends the Enrolment and the learner grant, and
+		// writes the AuditEvents. It refuses an Enrolment that is not active.
+		_, err = tx.Exec(ctx, `SELECT withdraw_self($1, nullif($2, '')::inet, nullif($3, ''))`,
+			e.ID, web.ClientIP(ctx), web.RequestID(ctx))
+		if msg, _, ok := db.Raised(err); ok && msg == "invalid-transition" {
+			return web.Problem(web.InvalidTransition, "Only an active enrolment can be withdrawn. This one is "+e.Status+".")
 		}
-		if status != "enrolled" && status != "completed" {
-			return web.Problem(web.InvalidTransition, "Only an active enrolment can be withdrawn. This one is "+status+".")
-		}
-		if _, err := tx.Exec(ctx, `UPDATE enrolment SET status = 'withdrawn' WHERE id = $1`, e.ID); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `
-			UPDATE role_grant g SET valid_to = greatest(now(), g.valid_from)
-			  FROM role r
-			 WHERE r.id = g.role_id AND r.name = 'learner'
-			   AND g.user_id = $1 AND g.scope_type = 'run' AND g.scope_id = $2
-			   AND (g.valid_to IS NULL OR g.valid_to > now())
-			RETURNING g.id`, caller.ID, runID)
-		if err != nil {
-			return err
-		}
-		var ended []string
-		for rows.Next() {
-			var gid string
-			if err := rows.Scan(&gid); err != nil {
-				rows.Close()
-				return err
-			}
-			ended = append(ended, gid)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if err := audit.Write(ctx, tx, audit.Event{
-			Actor: caller.ID, Action: "enrolment.withdraw", ObjectType: "enrolment", ObjectID: e.ID,
-			OrgID: orgID, RunID: runID, Detail: map[string]any{"from": status},
-		}); err != nil {
-			return err
-		}
-		for _, gid := range ended {
-			if err := audit.Write(ctx, tx, audit.Event{
-				Actor: caller.ID, Action: "role.revoke", ObjectType: "role_grant", ObjectID: gid,
-				OrgID: orgID, RunID: runID, Detail: map[string]any{"role": "learner", "reason": "withdrawn"},
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return err
 	})
 	if err != nil {
 		return err

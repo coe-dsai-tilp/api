@@ -321,21 +321,13 @@ func (h *Handlers) Create(w http.ResponseWriter, r *http.Request) error {
 		}); err != nil {
 			return err
 		}
+		// The creator gets author and course_moderator on the new Run. Core's
+		// grant_run_creator gives both and writes the AuditEvents.
+		if _, err := tx.Exec(ctx, `SELECT grant_run_creator($1, nullif($2, '')::inet, nullif($3, ''))`,
+			runID, web.ClientIP(ctx), web.RequestID(ctx)); err != nil {
+			return err
+		}
 		for _, role := range []string{"author", "course_moderator"} {
-			var grantID string
-			if err := tx.QueryRow(ctx, `
-				INSERT INTO role_grant (user_id, role_id, scope_type, scope_id, granted_by)
-				SELECT $1, id, 'run', $2, $1 FROM role WHERE name = $3
-				RETURNING id`, caller.ID, runID, role).Scan(&grantID); err != nil {
-				return err
-			}
-			if err := audit.Write(ctx, tx, audit.Event{
-				Actor: caller.ID, Action: "role.grant", ObjectType: "role_grant", ObjectID: grantID,
-				OrgID: c.OrgID, RunID: runID,
-				Detail: map[string]any{"role": role, "scope_type": "run", "user": caller.ID, "reason": "run creator"},
-			}); err != nil {
-				return err
-			}
 			if err := jobs.SyncRepoGrant(ctx, tx, caller.ID, caller.ID, role, "run", runID); err != nil {
 				return err
 			}
@@ -946,30 +938,22 @@ func (h *Handlers) Restore(w http.ResponseWriter, r *http.Request) error {
 
 // ---- Notices ----
 
-// noticeLearners writes a run Notice for each active learner of the Run.
-// api.md section 3 sends many-recipient Notices through a notice.fanout
-// Job, but Core's job table has no such kind yet, so they are written here,
-// in the same transaction _(stop-gap)_.
+// noticeLearners writes a run Notice for each learner in the Run, not those
+// who withdrew or were removed, through Core's notify_run_learners. Only a
+// caller who may suspend or restore the Run may call it. api.md section 3
+// sends many-recipient Notices through a notice.fanout Job, but Core's job
+// table has no such kind yet, so they are written in the same transaction
+// _(stop-gap)_.
 func noticeLearners(ctx context.Context, tx pgx.Tx, ru *catalogue.Run, text string) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO notice (user_id, kind, text)
-		SELECT e.user_id, 'run', $2 FROM enrolment e
-		 WHERE e.run_id = $1 AND e.status IN ('enrolled', 'completed', 'certified')`, ru.ID, text)
+	_, err := tx.Exec(ctx, `SELECT notify_run_learners($1, $2)`, ru.ID, text)
 	return err
 }
 
 // noticeAuthors writes a run Notice for each holder of author on the Run,
 // at Run, Course or Org scope (api.md section 3, Producers: "Holders of
-// author on the Run"). This names a role to find recipients; it is not a
-// permission check.
+// author on the Run"), through Core's notify_run_authors. Only a caller who
+// may reject the Run may call it.
 func noticeAuthors(ctx context.Context, tx pgx.Tx, ru *catalogue.Run, text string) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO notice (user_id, kind, text)
-		SELECT DISTINCT g.user_id, 'run', $4 FROM role_grant g JOIN role ro ON ro.id = g.role_id
-		 WHERE ro.name = 'author'
-		   AND g.valid_from <= now() AND (g.valid_to IS NULL OR now() < g.valid_to)
-		   AND ((g.scope_type = 'run' AND g.scope_id = $1)
-		     OR (g.scope_type = 'course' AND g.scope_id = $2)
-		     OR (g.scope_type = 'org' AND g.scope_id = $3))`, ru.ID, ru.CourseID, ru.OrgID, text)
+	_, err := tx.Exec(ctx, `SELECT notify_run_authors($1, $2)`, ru.ID, text)
 	return err
 }
