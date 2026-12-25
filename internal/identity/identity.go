@@ -8,10 +8,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/coe-dsai-tilp/api/internal/audit"
 	"github.com/coe-dsai-tilp/api/internal/db"
+	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
 // Status values of a User.
@@ -86,64 +85,25 @@ func ForUpdate(ctx context.Context, tx pgx.Tx, id string) (*User, error) {
 	return scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM app_user WHERE id = $1 FOR UPDATE`, id))
 }
 
-// NewUser is what first sign-in knows about a User.
+// NewUser is what sign-in knows about a User.
 type NewUser struct {
 	Subject     string
 	Email       string
 	DisplayName string
 }
 
-// CreateAtFirstSignIn makes the User on their first authenticated call
-// (flow 1, steps 1 and 2), in one transaction:
-//   - the row, status active, onboarding_ends_at = now + onboarding_window;
-//   - the run_auditor grant at platform scope, granted_by null (system);
-//   - AuditEvents user.create and role.grant.
+// ResolveAtSignIn finds the User for a verified OIDC subject, or makes them
+// on their first authenticated call (flow 1, steps 1 and 2), through Core's
+// resolve_user_at_sign_in. Making one means, in one transaction: the row,
+// status active, onboarding_ends_at = now + onboarding_window; the
+// run_auditor grant at platform scope; AuditEvents user.create and role.grant.
+// The function does all of it, also when two first calls race.
 //
-// Two first calls may race. The loser finds the winner's row and returns it.
-func CreateAtFirstSignIn(ctx context.Context, pool *pgxpool.Pool, n NewUser) (*User, error) {
-	var u *User
-	err := db.Tx(ctx, pool, func(tx pgx.Tx) error {
-		var err error
-		u, err = scanUser(tx.QueryRow(ctx, `
-			INSERT INTO app_user (oidc_subject, email, display_name, onboarding_ends_at)
-			VALUES ($1, $2, $3, now() + coalesce(
-			  (SELECT (value #>> '{}')::interval FROM platform_setting WHERE key = 'onboarding_window'),
-			  interval 'P7D'))
-			ON CONFLICT (oidc_subject) DO NOTHING
-			RETURNING `+userColumns, n.Subject, n.Email, n.DisplayName))
-		if db.NotFound(err) {
-			return errLostRace
-		}
-		if err != nil {
-			return err
-		}
-
-		var grantID string
-		err = tx.QueryRow(ctx, `
-			INSERT INTO role_grant (user_id, role_id, scope_type, scope_id, granted_by)
-			SELECT $1, id, 'platform', NULL, NULL FROM role WHERE name = 'run_auditor'
-			RETURNING id`, u.ID).Scan(&grantID)
-		if err != nil {
-			return err
-		}
-		if err := audit.Write(ctx, tx, audit.Event{
-			Actor: u.ID, Action: "user.create", ObjectType: "user", ObjectID: u.ID,
-		}); err != nil {
-			return err
-		}
-		return audit.Write(ctx, tx, audit.Event{
-			Action: "role.grant", ObjectType: "role_grant", ObjectID: grantID,
-			Detail: map[string]any{"role": "run_auditor", "scope_type": "platform", "user": u.ID},
-		})
-	})
-	if err == errLostRace {
-		return BySubject(ctx, pool, n.Subject)
-	}
-	return u, err
+// Email and DisplayName are used only for a new User. pgx.ErrNoRows means
+// the User would be new and n.Email is empty. The caller must have verified
+// the token: the database cannot.
+func ResolveAtSignIn(ctx context.Context, q db.Q, n NewUser) (*User, error) {
+	return scanUser(q.QueryRow(ctx, `
+		SELECT `+userColumns+` FROM resolve_user_at_sign_in($1, $2, $3, nullif($4, '')::inet, nullif($5, ''))`,
+		n.Subject, n.Email, n.DisplayName, web.ClientIP(ctx), web.RequestID(ctx)))
 }
-
-type raceError struct{}
-
-func (raceError) Error() string { return "user created concurrently" }
-
-var errLostRace error = raceError{}

@@ -100,6 +100,9 @@ func MapError(err error) error {
 		}
 		return web.Problem(web.ItemIDsInUse, "This revision removes item ids already referenced by progress or attempts.").With("item_ids", ids)
 	}
+	if p := mapRaised(err); p != nil {
+		return p
+	}
 	return err
 }
 

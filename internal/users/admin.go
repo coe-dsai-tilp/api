@@ -412,7 +412,7 @@ func (h *Handlers) setUserStatus(w http.ResponseWriter, r *http.Request, fromSta
 		if toStatus == identity.Active {
 			text = "Your account is active again."
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO notice (user_id, kind, text) VALUES ($1, 'account', $2)`, u.ID, text); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT notify_account($1, $2)`, u.ID, text); err != nil {
 			return err
 		}
 		if err := jobs.SyncRepoUser(ctx, tx, caller.User.ID, u.ID); err != nil {
@@ -561,9 +561,7 @@ func (h *Handlers) IdentityCorrection(w http.ResponseWriter, r *http.Request) er
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO notice (user_id, kind, text)
-			VALUES ($1, 'account', $2)`,
+		if _, err := tx.Exec(ctx, `SELECT notify_account($1, $2)`,
 			u.ID, "Your identity details were updated by an administrator ("+strings.Join(fields, ", ")+"). Reason: "+reason); err != nil {
 			return err
 		}

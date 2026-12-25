@@ -97,18 +97,17 @@ func (a *Authenticator) resolve(r *http.Request) (*Principal, error) {
 		return nil, err // the broker's keys could not be fetched: 500
 	}
 
-	u, err := identity.BySubject(r.Context(), a.Pool, claims.Subject)
+	// One call finds the User or makes them. rbac's RLS hides app_user until
+	// commons.user_id is set, so the API cannot look the User up itself.
+	u, err := identity.ResolveAtSignIn(r.Context(), a.Pool, identity.NewUser{
+		Subject:     claims.Subject,
+		Email:       claims.Email,
+		DisplayName: identity.SuggestDisplayName(claims.GivenName, claims.Name, nil),
+	})
 	if db.NotFound(err) {
-		// The User row needs an email (data model). Its pattern and
+		// A new User needs an email (data model). Its pattern and
 		// verification are checked at on-boarding (flow 1, step 4).
-		if claims.Email == "" {
-			return nil, web.Problem(web.EmailNotAllowed, "The identity provider sent no email address.")
-		}
-		u, err = identity.CreateAtFirstSignIn(r.Context(), a.Pool, identity.NewUser{
-			Subject:     claims.Subject,
-			Email:       claims.Email,
-			DisplayName: identity.SuggestDisplayName(claims.GivenName, claims.Name, nil),
-		})
+		return nil, web.Problem(web.EmailNotAllowed, "The identity provider sent no email address.")
 	}
 	if err != nil {
 		return nil, err
