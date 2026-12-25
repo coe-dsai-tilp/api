@@ -938,15 +938,14 @@ func (h *Handlers) Restore(w http.ResponseWriter, r *http.Request) error {
 
 // ---- Notices ----
 
-// noticeLearners writes a run Notice for each active learner of the Run.
-// api.md section 3 sends many-recipient Notices through a notice.fanout
-// Job, but Core's job table has no such kind yet, so they are written here,
-// in the same transaction _(stop-gap)_.
+// noticeLearners writes a run Notice for each learner in the Run, not those
+// who withdrew or were removed, through Core's notify_run_learners. Only a
+// caller who may suspend or restore the Run may call it. api.md section 3
+// sends many-recipient Notices through a notice.fanout Job, but Core's job
+// table has no such kind yet, so they are written in the same transaction
+// _(stop-gap)_.
 func noticeLearners(ctx context.Context, tx pgx.Tx, ru *catalogue.Run, text string) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO notice (user_id, kind, text)
-		SELECT e.user_id, 'run', $2 FROM enrolment e
-		 WHERE e.run_id = $1 AND e.status IN ('enrolled', 'completed', 'certified')`, ru.ID, text)
+	_, err := tx.Exec(ctx, `SELECT notify_run_learners($1, $2)`, ru.ID, text)
 	return err
 }
 
