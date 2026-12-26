@@ -18,13 +18,16 @@ import (
 const (
 	Forum   = "forum"
 	Content = "content"
+	// Search is the indexer of the search repository. The search service
+	// itself calls Core with the User's own token, never with this.
+	Search = "search"
 )
 
 // Credentials maps a service name to its token.
 type Credentials map[string]string
 
 // Parse reads SERVICE_TOKENS: name=token pairs separated by commas, for
-// example "forum=...,content=...". Each token is at least 32 characters.
+// example "forum=...,content=...,search=...". Each token is at least 32 characters.
 func Parse(s string) (Credentials, error) {
 	c := Credentials{}
 	if strings.TrimSpace(s) == "" {

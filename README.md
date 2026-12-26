@@ -9,8 +9,8 @@ This branch is the merged result of the former `sahil`, `ekam`, and
 conflicts). `develop` and `sahil`/`feature`/`ekam` remote branches were deleted after the
 merge; `master` is a separate history and is not included here.
 
-**Totals:** 84 API endpoints (81 under `/api/v1` + 3 internal service endpoints), plus
-`GET /healthz`. By method: 43 GET, 33 POST, 4 PATCH, 4 PUT, 1 DELETE.
+**Totals:** 85 API endpoints (81 under `/api/v1` + 4 internal service endpoints), plus
+`GET /healthz`. By method: 44 GET, 33 POST, 4 PATCH, 4 PUT, 1 DELETE.
 
 ## Conventions
 
@@ -160,7 +160,7 @@ Reading is decided by the flow-3 decision table in `internal/access`
 | 79 | POST | `/api/v1/audit-events/search` | Onboarded | Search audit events (`SearchAudit`) |
 | 80 | GET | `/api/v1/audit-events` | Onboarded | List audit events (`ListAudit`) |
 
-## Internal API — 4 endpoints
+## Internal API — 5 endpoints
 
 | # | Method | Endpoint | Access | Purpose |
 |---|---|---|---|---|
@@ -168,6 +168,13 @@ Reading is decided by the flow-3 decision table in `internal/access`
 | 82 | GET | `/internal/runs/{run}/scope` | Service token `forum` | Run scope chain (`RunScope`) |
 | 83 | POST | `/internal/notices` | Service token `forum` | Create a notice (`Notice`) |
 | 84 | GET | `/internal/gated-auth` | Service token `content` | Content-host auth subrequest (`GatedAuth`) |
+| 85 | GET | `/internal/runs/settings` | Service token `search` | Access settings of several runs, for the search indexer (`RunSettings`) |
+
+`GET /internal/runs/settings` returns `{"checked_at", "runs": [...]}` with `run_id`, `course_id`,
+`org_id`, `status`, `access_mode`, `access_audience`, `starts_at` and `current_rev` of each run, in
+every status. `?ids=` names up to 100 runs by UUID; without it, all runs come back. Unknown ids are
+left out. `?items=true` (needs `ids`) adds the `item_id`, `flags` and `starts_at` of the lessons of the
+current revision.
 
 `*` = honours `Idempotency-Key`. Any other path returns a 404 problem (`No such endpoint.`).
 
@@ -213,7 +220,7 @@ DEV_AUTH=1 DATABASE_URL=postgres://postgres@localhost:5432/commons_dev go run ./
 
 For uploads, also set `S3_UPLOADS_BUCKET`/`S3_ACCESS_KEY`/`S3_SECRET_KEY` (MinIO works as
 the endpoint). Internal endpoints need e.g.
-`SERVICE_TOKENS=forum=...,content=...` and the matching bearer token.
+`SERVICE_TOKENS=forum=...,content=...,search=...` and the matching bearer token.
 
 The Postman collection in `postman/commons-api.postman_collection.json` exercises the API
 against a local server with `DEV_AUTH=1` and the demo seed (run `postman/qa-setup.sql`
@@ -247,6 +254,10 @@ The HTTP integration tests require a migrated disposable database configured wit
 go vet ./...
 go test -count=1 ./...
 ```
+
+To test with the row-level policies of `rbac`, apply its migrations after Core's and set
+`TEST_APP_DATABASE_URL` to a login that is only a member of `commons_app`. The server then uses
+that login, and the fixtures use `TEST_DATABASE_URL`.
 
 The integration tests skip without `TEST_DATABASE_URL`, and `go test` still
 reports success. Latest validation, 2026-12-23: `go build`, `go vet`, `gofmt`

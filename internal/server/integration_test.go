@@ -6,6 +6,9 @@ package server
 // the demo seed is not needed. Use a development database only.
 //
 //	TEST_DATABASE_URL=postgres://postgres@localhost:5432/commons_dev?sslmode=disable go test ./internal/server/
+//
+// To test with rbac's row-level policies, apply the rbac migrations too and set
+// TEST_APP_DATABASE_URL to a login that is only a member of commons_app.
 
 import (
 	"context"
@@ -34,6 +37,7 @@ import (
 const (
 	forumToken   = "forum-test-token-0123456789abcdef0123"
 	contentToken = "content-test-token-0123456789abcdef01"
+	searchToken  = "search-test-token-0123456789abcdef012"
 )
 
 var testSigner = content.Signer{Secret: []byte("content-test-secret-0123456789abcdef"), BaseURL: "https://content.test"}
@@ -56,12 +60,21 @@ func setup(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	// The server may use a login of its own, so that rbac's row-level policies
+	// apply to it. The fixtures still use TEST_DATABASE_URL.
+	srvPool := pool
+	if u := os.Getenv("TEST_APP_DATABASE_URL"); u != "" {
+		if srvPool, err = db.Open(context.Background(), u); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(srvPool.Close)
+	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := httptest.NewServer(New(Deps{
-		Pool: pool, Verifier: auth.Multi{Dev: true}, Pager: web.NewPager([]byte("test-secret")), Log: log,
+		Pool: srvPool, Verifier: auth.Multi{Dev: true}, Pager: web.NewPager([]byte("test-secret")), Log: log,
 		PublicBaseURL: "https://cdn.test",
 		ContentSigner: testSigner,
-		Services:      service.Credentials{service.Forum: forumToken, service.Content: contentToken},
+		Services:      service.Credentials{service.Forum: forumToken, service.Content: contentToken, service.Search: searchToken},
 	}))
 	t.Cleanup(srv.Close)
 	b := make([]byte, 4)
