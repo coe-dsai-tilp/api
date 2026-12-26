@@ -1,0 +1,766 @@
+package forum
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/coe-dsai-tilp/api/internal/auth"
+	"github.com/coe-dsai-tilp/api/internal/web"
+)
+
+type stubCore struct {
+	callers map[string]struct {
+		caller Caller
+		grants []Grant
+		err    error
+	}
+	scopes     map[string]RunScope
+	scopeErr   error
+	names      map[string]string
+	lookupErr  error
+	lookupCall int
+}
+
+func (s *stubCore) Caller(_ context.Context, token string, _ []string) (Caller, []Grant, error) {
+	v, ok := s.callers[token]
+	if !ok {
+		return Caller{}, nil, ErrCoreUnauthenticated
+	}
+	if v.err != nil {
+		return Caller{}, nil, v.err
+	}
+	return v.caller, v.grants, nil
+}
+
+func (s *stubCore) RunScope(_ context.Context, run, _ string) (RunScope, error) {
+	if s.scopeErr != nil {
+		return RunScope{}, s.scopeErr
+	}
+	sc, ok := s.scopes[run]
+	if !ok {
+		return RunScope{}, &CoreError{Status: 404, Kind: "not-found"}
+	}
+	return sc, nil
+}
+
+func (s *stubCore) LookupNames(_ context.Context, ids []string) ([]UserName, error) {
+	s.lookupCall++
+	if s.lookupErr != nil {
+		return nil, s.lookupErr
+	}
+	var out []UserName
+	for _, id := range ids {
+		if n, ok := s.names[id]; ok {
+			out = append(out, UserName{ID: id, DisplayName: n})
+		}
+	}
+	return out, nil
+}
+
+func (s *stubCore) SendNotice(_ context.Context, _, _, _ string) (Notice, error) {
+	return Notice{}, nil
+}
+
+type stubAttachments struct {
+	deleted []string
+}
+
+func (s *stubAttachments) PresignPut(_ context.Context, key, contentType string, _ int64, _ string, ttl time.Duration) (string, time.Time, map[string]string, error) {
+	return "https://storage.test/put/" + key, time.Now().Add(ttl), map[string]string{"Content-Type": contentType}, nil
+}
+
+func (s *stubAttachments) PresignGet(_ context.Context, key, filename, _ string, ttl time.Duration) (string, time.Time, error) {
+	return "https://storage.test/get/" + key + "?file=" + filename, time.Now().Add(ttl), nil
+}
+
+func (s *stubAttachments) DeleteObject(_ context.Context, key string) error {
+	s.deleted = append(s.deleted, key)
+	return nil
+}
+
+type memStore struct {
+	mu          sync.Mutex
+	pingErr     error
+	types       []ThreadType
+	users       map[string]string
+	threads     map[string]ThreadRecord
+	replies     map[string]ReplyRecord
+	events      map[string][]EventRecord
+	attachments map[string]AttachmentRecord
+	erased      []string
+	seq         int
+}
+
+func newMemStore() *memStore {
+	return &memStore{
+		types: []ThreadType{
+			{Type: "discussion", Title: "Discussion", RunRequired: true, Visibility: "run_members", Statuses: []string{"open", "locked", "hidden", "removed"}},
+			{Type: "grievance", Title: "Grievance", RunRequired: false, Visibility: "private", Statuses: []string{"open", "in_progress", "resolved", "dismissed", "withdrawn"}},
+		},
+		users:       map[string]string{},
+		threads:     map[string]ThreadRecord{},
+		replies:     map[string]ReplyRecord{},
+		events:      map[string][]EventRecord{},
+		attachments: map[string]AttachmentRecord{},
+	}
+}
+
+func (m *memStore) nextUUID() string {
+	m.seq++
+	return fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-%012d", m.seq)
+}
+
+func (m *memStore) Ping(context.Context) error { return m.pingErr }
+
+func (m *memStore) ListThreadTypes(context.Context) ([]ThreadType, error) { return m.types, nil }
+
+func (m *memStore) WithTx(_ context.Context, userID string, grants []Grant, fn func(Tx) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return fn(&memTx{m: m, uid: userID, grants: grants})
+}
+
+func (m *memStore) EraseUser(_ context.Context, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.erased = append(m.erased, userID)
+	m.users[userID] = "Deleted user"
+	return nil
+}
+
+type memTx struct {
+	m      *memStore
+	uid    string
+	grants []Grant
+}
+
+func (t *memTx) visible(th ThreadRecord) bool {
+	if isHandler(t.grants, th.Type, th.Audience, scopeFor(th.RunID, th.CourseID, th.OrgID)) {
+		return true
+	}
+	if th.Type == "staff_note" {
+		return false
+	}
+	if th.AuthorID == t.uid {
+		return true
+	}
+	for _, p := range th.Participants {
+		if p == t.uid {
+			return true
+		}
+	}
+	return th.Type == "discussion" && (th.Status == "open" || th.Status == "locked") && allowed(t.grants, "post.read", scopeFor(th.RunID, th.CourseID, th.OrgID))
+}
+
+func (t *memTx) UpsertUser(_ context.Context, userID, displayName string) error {
+	if t.m.users[userID] != "Deleted user" {
+		t.m.users[userID] = displayName
+	}
+	return nil
+}
+
+func (t *memTx) GetUserNames(_ context.Context, ids []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, id := range ids {
+		if n, ok := t.m.users[id]; ok {
+			out[id] = n
+		}
+	}
+	return out, nil
+}
+
+func (t *memTx) CreateThread(_ context.Context, in NewThread) (ThreadRecord, error) {
+	now := time.Now().UTC().Truncate(time.Nanosecond)
+	id := t.m.nextUUID()
+	prefix := map[string]string{"discussion": "DIS", "post_report": "RPT", "content_report": "CPR", "grievance": "GRV", "staff_note": "NOT"}[in.Type]
+	ref := fmt.Sprintf("%s-2026-%06d", prefix, t.m.seq)
+	th := ThreadRecord{
+		ID: id, Ref: ref, Type: in.Type,
+		RunID: in.RunID, CourseID: in.CourseID, OrgID: in.OrgID,
+		SubjectType: in.SubjectType, SubjectRef: in.SubjectRef,
+		TargetThreadID: in.TargetThreadID, TargetReplyID: in.TargetReplyID,
+		Audience: in.Audience, AuthorID: in.AuthorID, Participants: []string{},
+		Title: in.Title, Body: in.Body, Status: "open",
+		LastActivityAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	t.m.threads[id] = th
+	actor := in.AuthorID
+	t.m.events[id] = append(t.m.events[id], EventRecord{
+		ID: t.m.nextUUID(), ThreadID: id, ActorID: &actor, Action: "create", Detail: json.RawMessage(`{"type":"` + in.Type + `"}`), At: now,
+	})
+	return th, nil
+}
+
+func (t *memTx) GetThread(_ context.Context, ident string) (ThreadRecord, error) {
+	for _, th := range t.m.threads {
+		if (th.ID == ident || th.Ref == ident) && t.visible(th) {
+			return th, nil
+		}
+	}
+	return ThreadRecord{}, pgx.ErrNoRows
+}
+
+func (t *memTx) ListThreads(_ context.Context, f ThreadFilter) ([]ThreadRecord, error) {
+	var out []ThreadRecord
+	for _, th := range t.m.threads {
+		if !t.visible(th) {
+			continue
+		}
+		if f.Type != "" && th.Type != f.Type {
+			continue
+		}
+		if f.RunID != "" && (th.RunID == nil || *th.RunID != f.RunID) {
+			continue
+		}
+		if f.Status != "" && th.Status != f.Status {
+			continue
+		}
+		if f.Query != "" && !strings.Contains(strings.ToLower(th.Title+" "+th.Body), strings.ToLower(f.Query)) {
+			continue
+		}
+		if f.AfterTime != nil && f.AfterID != "" {
+			if th.LastActivityAt.After(*f.AfterTime) || (th.LastActivityAt.Equal(*f.AfterTime) && th.ID >= f.AfterID) {
+				continue
+			}
+		}
+		out = append(out, th)
+	}
+	// Sort DESC by (LastActivityAt, ID).
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].LastActivityAt.After(out[i].LastActivityAt) || (out[j].LastActivityAt.Equal(out[i].LastActivityAt) && out[j].ID > out[i].ID) {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
+	}
+	return out, nil
+}
+
+func (t *memTx) bump(th ThreadRecord) ThreadRecord {
+	next := time.Now().UTC().Truncate(time.Nanosecond)
+	if !next.After(th.UpdatedAt) {
+		next = th.UpdatedAt.Add(time.Millisecond)
+	}
+	th.UpdatedAt = next
+	t.m.threads[th.ID] = th
+	return th
+}
+
+func (t *memTx) UpdateThread(_ context.Context, id string, title, body *string) (ThreadRecord, error) {
+	th, ok := t.m.threads[id]
+	if !ok {
+		return ThreadRecord{}, pgx.ErrNoRows
+	}
+	if title != nil {
+		th.Title = *title
+	}
+	if body != nil {
+		th.Body = *body
+	}
+	now := time.Now().UTC()
+	th.EditedAt = &now
+	return t.bump(th), nil
+}
+
+func (t *memTx) SetThreadStatus(_ context.Context, id, status string, resolution *string) (ThreadRecord, error) {
+	th, ok := t.m.threads[id]
+	if !ok {
+		return ThreadRecord{}, pgx.ErrNoRows
+	}
+	th.Status = status
+	if resolution != nil {
+		th.Resolution = resolution
+	}
+	now := time.Now().UTC()
+	if status == "resolved" || status == "dismissed" || status == "withdrawn" || status == "removed" || status == "closed" {
+		th.ClosedAt = &now
+	}
+	return t.bump(th), nil
+}
+
+func (t *memTx) AssignThread(_ context.Context, id string, assignee *string) (ThreadRecord, error) {
+	th, ok := t.m.threads[id]
+	if !ok {
+		return ThreadRecord{}, pgx.ErrNoRows
+	}
+	th.AssigneeID = assignee
+	return t.bump(th), nil
+}
+
+func (t *memTx) SetParticipants(_ context.Context, id string, users []string) (ThreadRecord, error) {
+	th, ok := t.m.threads[id]
+	if !ok {
+		return ThreadRecord{}, pgx.ErrNoRows
+	}
+	th.Participants = users
+	return t.bump(th), nil
+}
+
+func (t *memTx) ListEvents(_ context.Context, threadID string, f ListFilter) ([]EventRecord, error) {
+	out := append([]EventRecord(nil), t.m.events[threadID]...)
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
+	}
+	return out, nil
+}
+
+func (t *memTx) ListReplies(_ context.Context, threadID string, f ListFilter) ([]ReplyRecord, error) {
+	th, ok := t.m.threads[threadID]
+	if !ok || !t.visible(th) {
+		return nil, nil
+	}
+	handler := isHandler(t.grants, th.Type, th.Audience, scopeFor(th.RunID, th.CourseID, th.OrgID))
+	var out []ReplyRecord
+	for _, r := range t.m.replies {
+		if r.ThreadID != threadID {
+			continue
+		}
+		if !handler && (r.Internal || (r.Status != "visible" && r.AuthorID != t.uid)) {
+			continue
+		}
+		out = append(out, r)
+	}
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
+	}
+	return out, nil
+}
+
+func (t *memTx) GetReply(_ context.Context, id string) (ReplyRecord, error) {
+	r, ok := t.m.replies[id]
+	if !ok {
+		return ReplyRecord{}, pgx.ErrNoRows
+	}
+	th, ok := t.m.threads[r.ThreadID]
+	if !ok || !t.visible(th) {
+		return ReplyRecord{}, pgx.ErrNoRows
+	}
+	handler := isHandler(t.grants, th.Type, th.Audience, scopeFor(th.RunID, th.CourseID, th.OrgID))
+	if !handler && r.Internal {
+		return ReplyRecord{}, pgx.ErrNoRows
+	}
+	return r, nil
+}
+
+func (t *memTx) CreateReply(_ context.Context, threadID, authorID string, internal bool, body string) (ReplyRecord, error) {
+	now := time.Now().UTC().Truncate(time.Nanosecond)
+	id := t.m.nextUUID()
+	rep := ReplyRecord{ID: id, ThreadID: threadID, AuthorID: authorID, Internal: internal, Status: "visible", Body: body, CreatedAt: now, UpdatedAt: now}
+	t.m.replies[id] = rep
+	if th, ok := t.m.threads[threadID]; ok {
+		th.LastActivityAt = now.Add(time.Millisecond)
+		t.m.threads[threadID] = th
+	}
+	return rep, nil
+}
+
+func (t *memTx) UpdateReply(_ context.Context, id, body string) (ReplyRecord, error) {
+	rep, ok := t.m.replies[id]
+	if !ok {
+		return ReplyRecord{}, pgx.ErrNoRows
+	}
+	rep.Body = body
+	now := time.Now().UTC()
+	rep.EditedAt = &now
+	if !now.After(rep.UpdatedAt) {
+		now = rep.UpdatedAt.Add(time.Millisecond)
+	}
+	rep.UpdatedAt = now
+	t.m.replies[id] = rep
+	return rep, nil
+}
+
+func (t *memTx) SetReplyStatus(_ context.Context, id, status string) (ReplyRecord, error) {
+	rep, ok := t.m.replies[id]
+	if !ok {
+		return ReplyRecord{}, pgx.ErrNoRows
+	}
+	rep.Status = status
+	next := time.Now().UTC()
+	if !next.After(rep.UpdatedAt) {
+		next = rep.UpdatedAt.Add(time.Millisecond)
+	}
+	rep.UpdatedAt = next
+	t.m.replies[id] = rep
+	return rep, nil
+}
+
+func (t *memTx) CreateAttachment(_ context.Context, in NewAttachment) (AttachmentRecord, error) {
+	rec := AttachmentRecord{
+		ID: in.ID, ThreadID: in.ThreadID, ReplyID: in.ReplyID, UploadedBy: in.UploadedBy,
+		Name: in.Name, ContentType: in.ContentType, SizeBytes: in.SizeBytes,
+		StorageKey: in.StorageKey, SHA256: in.SHA256, ScanStatus: "pending", CreatedAt: time.Now().UTC(),
+	}
+	t.m.attachments[in.ID] = rec
+	return rec, nil
+}
+
+func (t *memTx) GetAttachment(_ context.Context, id string) (AttachmentRecord, error) {
+	rec, ok := t.m.attachments[id]
+	if !ok {
+		return AttachmentRecord{}, pgx.ErrNoRows
+	}
+	if _, err := t.GetThread(context.Background(), rec.ThreadID); err != nil {
+		return AttachmentRecord{}, pgx.ErrNoRows
+	}
+	if rec.ReplyID != nil {
+		if _, err := t.GetReply(context.Background(), *rec.ReplyID); err != nil {
+			return AttachmentRecord{}, pgx.ErrNoRows
+		}
+	}
+	return rec, nil
+}
+
+func (t *memTx) ListAttachments(_ context.Context, threadID string) ([]AttachmentRecord, error) {
+	var out []AttachmentRecord
+	for _, rec := range t.m.attachments {
+		if rec.ThreadID != threadID {
+			continue
+		}
+		if rec.ReplyID != nil {
+			if _, err := t.GetReply(context.Background(), *rec.ReplyID); err != nil {
+				continue
+			}
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func newTestServer(t *testing.T) (http.Handler, *memStore, *stubCore, *stubAttachments) {
+	t.Helper()
+	store := newMemStore()
+	runScope := RunScope{}
+	runScope.Run.ID, runScope.Course.ID, runScope.Org.ID = testRunID, testCrsID, testOrgID
+	runID := testRunID
+	core := &stubCore{
+		scopes: map[string]RunScope{testRunID: runScope, "cs101": runScope},
+		names:  map[string]string{testUserA: "Asha", testUserB: "Ravi"},
+		callers: map[string]struct {
+			caller Caller
+			grants []Grant
+			err    error
+		}{
+			"dev:asha": {
+				caller: Caller{ID: testUserA, DisplayName: "Asha"},
+				grants: []Grant{
+					{Permission: "post.read", ScopeType: "run", ScopeID: &runID},
+					{Permission: "post.create", ScopeType: "run", ScopeID: &runID},
+					{Permission: "content.read", ScopeType: "run", ScopeID: &runID},
+				},
+			},
+			"dev:ravi": {
+				caller: Caller{ID: testUserB, DisplayName: "Ravi"},
+				grants: []Grant{
+					{Permission: "post.read", ScopeType: "run", ScopeID: &runID},
+					{Permission: "post.moderate", ScopeType: "run", ScopeID: &runID},
+					{Permission: "report.handle", ScopeType: "run", ScopeID: &runID},
+					{Permission: "grievance.handle", ScopeType: "platform"},
+					{Permission: "note.read", ScopeType: "platform"},
+					{Permission: "note.write", ScopeType: "platform"},
+				},
+			},
+			"dev:suspended": {
+				caller: Caller{ID: "77777777-7777-4777-8777-777777777777", DisplayName: "Sam", Suspended: true},
+				grants: []Grant{},
+			},
+			"dev:erased": {err: ErrCoreUserErased},
+			"dev:outage": {err: ErrCoreUnavailable},
+		},
+	}
+	attach := &stubAttachments{}
+	srv := &Server{
+		Store:         store,
+		Verifier:      auth.Multi{Dev: true},
+		Core:          core,
+		Pager:         web.NewPager([]byte("01234567890123456789012345678901")),
+		Idempotency:   NewMemoryIdempotencyStore(),
+		Attachments:   attach,
+		CallbackToken: "cb-secret",
+	}
+	return srv.Handler([]string{"https://app.example"}), store, core, attach
+}
+
+func doReq(h http.Handler, method, path, token, body string, headers map[string]string) *httptest.ResponseRecorder {
+	var buf *bytes.Reader
+	if body != "" {
+		buf = bytes.NewReader([]byte(body))
+	} else {
+		buf = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequest(method, path, buf)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func decodeMap(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body.String(), err)
+	}
+	return out
+}
+
+func TestHealthAndThreadTypes(t *testing.T) {
+	h, store, _, _ := newTestServer(t)
+	if r := doReq(h, "GET", "/healthz", "", "", nil); r.Code != 200 {
+		t.Fatalf("healthz: %d", r.Code)
+	}
+	if r := doReq(h, "GET", "/readyz", "", "", nil); r.Code != 200 {
+		t.Fatalf("readyz: %d", r.Code)
+	}
+	if r := doReq(h, "GET", "/forum/api/v1/thread-types", "", "", nil); r.Code != 200 {
+		t.Fatalf("thread-types: %d", r.Code)
+	}
+	store.pingErr = errors.New("db down")
+	if r := doReq(h, "GET", "/healthz", "", "", nil); r.Code != 503 {
+		t.Fatalf("expected 503 when db down, got %d", r.Code)
+	}
+}
+
+func TestAuthBoundaryAndOutageFailClosed(t *testing.T) {
+	h, _, _, _ := newTestServer(t)
+	if r := doReq(h, "GET", "/forum/api/v1/me/capabilities", "", "", nil); r.Code != 401 {
+		t.Fatalf("missing token: %d", r.Code)
+	}
+	if r := doReq(h, "GET", "/forum/api/v1/me/capabilities", "bad-token", "", nil); r.Code != 401 {
+		t.Fatalf("invalid token: %d", r.Code)
+	}
+	if r := doReq(h, "GET", "/forum/api/v1/me/capabilities", "dev:erased", "", nil); r.Code != 410 {
+		t.Fatalf("erased user: %d", r.Code)
+	}
+	if r := doReq(h, "GET", "/forum/api/v1/me/capabilities", "dev:outage", "", nil); r.Code != 503 {
+		t.Fatalf("core outage should be 503, got %d", r.Code)
+	}
+	// Suspended user can see grievance capability only.
+	r := doReq(h, "GET", "/forum/api/v1/me/capabilities", "dev:suspended", "", nil)
+	if r.Code != 200 {
+		t.Fatalf("suspended capabilities: %d %s", r.Code, r.Body.String())
+	}
+	body := decodeMap(t, r)
+	if body["suspended"] != true {
+		t.Fatalf("expected suspended=true, got %v", body)
+	}
+	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:suspended", `{"type":"discussion","run":"cs101","title":"Hi","body":"Body"}`, nil); r.Code != 403 {
+		t.Fatalf("suspended creating discussion: %d", r.Code)
+	}
+	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:suspended", `{"type":"grievance","title":"Help","body":"Appeal"}`, nil); r.Code != 201 {
+		t.Fatalf("suspended creating grievance: %d %s", r.Code, r.Body.String())
+	}
+}
+
+func TestThreadLifecycleETagIdempotencyAndPagination(t *testing.T) {
+	h, _, _, _ := newTestServer(t)
+
+	// Invalid Idempotency-Key -> 400.
+	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"cs101","title":"Q1","body":"Hello"}`, map[string]string{"Idempotency-Key": "nope"}); r.Code != 400 {
+		t.Fatalf("invalid idem key: %d", r.Code)
+	}
+
+	// Create discussion with Idempotency-Key.
+	r1 := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"cs101","title":"Q1","body":"Hello"}`, map[string]string{"Idempotency-Key": testKey})
+	if r1.Code != 201 {
+		t.Fatalf("create thread: %d %s", r1.Code, r1.Body.String())
+	}
+	if r1.Header().Get("ETag") == "" || r1.Header().Get("Location") == "" {
+		t.Fatalf("missing ETag or Location headers")
+	}
+	th := decodeMap(t, r1)
+	id := th["id"].(string)
+	ref := th["ref"].(string)
+	etag := r1.Header().Get("ETag")
+
+	// Replay with same key & body returns exact same id.
+	rReplay := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"cs101","title":"Q1","body":"Hello"}`, map[string]string{"Idempotency-Key": testKey})
+	if rReplay.Code != 201 || decodeMap(t, rReplay)["id"] != id {
+		t.Fatalf("idempotency replay failed: %d %s", rReplay.Code, rReplay.Body.String())
+	}
+	// Reuse key with different body -> 422.
+	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"cs101","title":"Q2","body":"Diff"}`, map[string]string{"Idempotency-Key": testKey}); r.Code != 422 {
+		t.Fatalf("expected 422 idempotency reuse, got %d", r.Code)
+	}
+
+	// Lookup by ref works.
+	if r := doReq(h, "GET", "/forum/api/v1/threads/"+ref, "dev:asha", "", nil); r.Code != 200 {
+		t.Fatalf("get by ref failed: %d", r.Code)
+	}
+
+	// PATCH enforces If-Match: 428 missing, 412 stale, 200 matching.
+	if r := doReq(h, "PATCH", "/forum/api/v1/threads/"+id, "dev:asha", `{"title":"Updated"}`, nil); r.Code != 428 {
+		t.Fatalf("expected 428, got %d", r.Code)
+	}
+	if r := doReq(h, "PATCH", "/forum/api/v1/threads/"+id, "dev:asha", `{"title":"Updated"}`, map[string]string{"If-Match": `"stale"`}); r.Code != 412 {
+		t.Fatalf("expected 412, got %d", r.Code)
+	}
+	rPatch := doReq(h, "PATCH", "/forum/api/v1/threads/"+id, "dev:asha", `{"title":"Updated"}`, map[string]string{"If-Match": etag, "Content-Type": "application/merge-patch+json"})
+	if rPatch.Code != 200 {
+		t.Fatalf("patch failed: %d %s", rPatch.Code, rPatch.Body.String())
+	}
+	etag = rPatch.Header().Get("ETag")
+
+	// Events: author refused (403), handler allowed (200) by ref.
+	if r := doReq(h, "GET", "/forum/api/v1/threads/"+ref+"/events", "dev:asha", "", nil); r.Code != 403 {
+		t.Fatalf("author reading events should be 403, got %d", r.Code)
+	}
+	if r := doReq(h, "GET", "/forum/api/v1/threads/"+ref+"/events", "dev:ravi", "", nil); r.Code != 200 {
+		t.Fatalf("handler reading events failed: %d", r.Code)
+	}
+
+	// Assign & participants (handler-only).
+	if r := doReq(h, "POST", "/forum/api/v1/threads/"+id+"/assign", "dev:asha", `{"assignee":"`+testUserB+`"}`, map[string]string{"If-Match": etag}); r.Code != 403 {
+		t.Fatalf("non-handler assign should be 403, got %d", r.Code)
+	}
+	rAssign := doReq(h, "POST", "/forum/api/v1/threads/"+id+"/assign", "dev:ravi", `{"assignee":"`+testUserB+`"}`, map[string]string{"If-Match": etag})
+	if rAssign.Code != 200 {
+		t.Fatalf("handler assign failed: %d %s", rAssign.Code, rAssign.Body.String())
+	}
+	etag = rAssign.Header().Get("ETag")
+
+	// Second thread + pagination + cursor binding.
+	doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"cs101","title":"Q2","body":"Second"}`, nil)
+	rPage1 := doReq(h, "GET", "/forum/api/v1/threads?limit=1", "dev:asha", "", nil)
+	p1 := decodeMap(t, rPage1)
+	cursor, _ := p1["next_cursor"].(string)
+	if cursor == "" {
+		t.Fatalf("expected next_cursor on page 1: %s", rPage1.Body.String())
+	}
+	// Cursor bound to Asha must fail for Ravi.
+	if r := doReq(h, "GET", "/forum/api/v1/threads?limit=1&cursor="+cursor, "dev:ravi", "", nil); r.Code != 422 {
+		t.Fatalf("cross-caller cursor should be 422, got %d", r.Code)
+	}
+	rPage2 := doReq(h, "GET", "/forum/api/v1/threads?limit=1&cursor="+cursor, "dev:asha", "", nil)
+	if rPage2.Code != 200 || len(decodeMap(t, rPage2)["items"].([]any)) != 1 {
+		t.Fatalf("page 2 failed: %d %s", rPage2.Code, rPage2.Body.String())
+	}
+
+	// Status change: removed stays removed.
+	rRem := doReq(h, "POST", "/forum/api/v1/threads/"+id+"/status", "dev:ravi", `{"status":"removed"}`, map[string]string{"If-Match": etag})
+	if rRem.Code != 200 {
+		t.Fatalf("remove failed: %d %s", rRem.Code, rRem.Body.String())
+	}
+	if r := doReq(h, "POST", "/forum/api/v1/threads/"+id+"/status", "dev:ravi", `{"status":"open"}`, map[string]string{"If-Match": rRem.Header().Get("ETag")}); r.Code != 409 {
+		t.Fatalf("reopening removed thread should be 409, got %d", r.Code)
+	}
+}
+
+func TestStaffNoteAndRepliesAndAttachmentsAndErasure(t *testing.T) {
+	h, store, _, _ := newTestServer(t)
+
+	// Staff note: Asha forbidden, Ravi allowed for "authors".
+	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"staff_note","audience":"authors","title":"Note","body":"Text"}`, nil); r.Code != 403 {
+		t.Fatalf("asha staff_note: %d", r.Code)
+	}
+	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:ravi", `{"type":"staff_note","audience":"authors","title":"Note","body":"Text"}`, nil); r.Code != 201 {
+		t.Fatalf("ravi staff_note: %d %s", r.Code, r.Body.String())
+	}
+
+	// Discussion for replies & attachments.
+	rTh := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"cs101","title":"Attach","body":"Files"}`, nil)
+	tid := decodeMap(t, rTh)["id"].(string)
+
+	// Internal reply refused for non-handler, allowed for handler.
+	if r := doReq(h, "POST", "/forum/api/v1/threads/"+tid+"/replies", "dev:asha", `{"body":"secret","internal":true}`, nil); r.Code != 403 {
+		t.Fatalf("asha internal reply: %d", r.Code)
+	}
+	rInt := doReq(h, "POST", "/forum/api/v1/threads/"+tid+"/replies", "dev:ravi", `{"body":"mod note","internal":true}`, nil)
+	if rInt.Code != 201 {
+		t.Fatalf("ravi internal reply: %d %s", rInt.Code, rInt.Body.String())
+	}
+	// Asha must not see internal reply.
+	rListA := decodeMap(t, doReq(h, "GET", "/forum/api/v1/threads/"+tid+"/replies", "dev:asha", "", nil))
+	if len(rListA["items"].([]any)) != 0 {
+		t.Fatalf("internal reply leaked to learner")
+	}
+
+	// Attachment validation + scan enforcement.
+	sha := strings.Repeat("a", 64)
+	if r := doReq(h, "POST", "/forum/api/v1/threads/"+tid+"/attachments", "dev:asha", `{"name":"../evil.exe","content_type":"application/octet-stream","size_bytes":10,"sha256":"bad"}`, nil); r.Code != 422 {
+		t.Fatalf("invalid attachment should be 422, got %d", r.Code)
+	}
+	if r := doReq(h, "POST", "/forum/api/v1/threads/"+tid+"/attachments", "dev:ravi", `{"name":"ok.png","content_type":"image/png","size_bytes":10,"sha256":"`+sha+`"}`, nil); r.Code != 403 {
+		t.Fatalf("non-author thread attachment should be 403, got %d", r.Code)
+	}
+	rAtt := doReq(h, "POST", "/forum/api/v1/threads/"+tid+"/attachments", "dev:asha", `{"name":"ok.png","content_type":"image/png","size_bytes":10,"sha256":"`+sha+`"}`, nil)
+	if rAtt.Code != 201 {
+		t.Fatalf("create attachment failed: %d %s", rAtt.Code, rAtt.Body.String())
+	}
+	attID := decodeMap(t, rAtt)["attachment"].(map[string]any)["id"].(string)
+
+	// Pending attachment cannot be downloaded (409).
+	if r := doReq(h, "GET", "/forum/api/v1/attachments/"+attID+"/download", "dev:asha", "", nil); r.Code != 409 {
+		t.Fatalf("pending attachment download should be 409, got %d", r.Code)
+	}
+	// Blocked attachment returns 403.
+	rec := store.attachments[attID]
+	rec.ScanStatus = "blocked"
+	store.attachments[attID] = rec
+	if r := doReq(h, "GET", "/forum/api/v1/attachments/"+attID+"/download", "dev:asha", "", nil); r.Code != 403 {
+		t.Fatalf("blocked attachment download should be 403, got %d", r.Code)
+	}
+	// Clean attachment returns signed download URL.
+	rec.ScanStatus = "clean"
+	store.attachments[attID] = rec
+	rDL := doReq(h, "GET", "/forum/api/v1/attachments/"+attID+"/download", "dev:asha", "", nil)
+	if rDL.Code != 200 || decodeMap(t, rDL)["url"] == "" {
+		t.Fatalf("clean attachment download failed: %d %s", rDL.Code, rDL.Body.String())
+	}
+
+	// Internal erasure callback auth + execution.
+	if r := doReq(h, "POST", "/forum/api/v1/internal/erasures", "wrong-secret", `{"user":"`+testUserA+`"}`, nil); r.Code != 401 {
+		t.Fatalf("wrong callback token should be 401, got %d", r.Code)
+	}
+	if r := doReq(h, "POST", "/forum/api/v1/internal/erasures", "cb-secret", `{"user":"`+testUserA+`"}`, nil); r.Code != 202 {
+		t.Fatalf("erasure failed: %d %s", r.Code, r.Body.String())
+	}
+	if len(store.erased) != 1 || store.erased[0] != testUserA {
+		t.Fatalf("expected user erased, got %v", store.erased)
+	}
+}
+
+func TestMapDBError(t *testing.T) {
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{pgx.ErrNoRows, 404},
+		{&pgconn.PgError{Code: "22P02"}, 422},
+		{&pgconn.PgError{Code: "23505"}, 409},
+		{&pgconn.PgError{Code: "42501"}, 403},
+		{&pgconn.PgError{Code: "23514", Message: "only a handler may change the status"}, 403},
+		{&pgconn.PgError{Code: "23514", Message: "a removed thread stays removed"}, 409},
+		{&pgconn.PgError{Code: "23514", Message: "the reported post is not in this run"}, 422},
+		{&pgconn.PgError{Code: "23514", ConstraintName: "thread_resolution"}, 422},
+	}
+	for _, tc := range cases {
+		var we *web.Error
+		if err := mapDBError(tc.err); !errors.As(err, &we) || we.Kind.Status != tc.want {
+			t.Fatalf("err=%v got=%v want status %d", tc.err, err, tc.want)
+		}
+	}
+}
