@@ -1,0 +1,177 @@
+package forum
+
+import (
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/coe-dsai-tilp/api/internal/web"
+)
+
+func (s *Server) listReplies(w http.ResponseWriter, r *http.Request, tx Tx) error {
+	ident := r.PathValue("thread")
+	if !isThreadIdent(ident) {
+		return web.Problem(web.NotFound, "No such thread.")
+	}
+	th, err := tx.GetThread(r.Context(), ident)
+	if err != nil {
+		return err
+	}
+	state := callerState(r.Context())
+	bind := "GET /forum/api/v1/threads/" + th.ID + "/replies:" + state.Caller.ID
+	pg, err := s.pager().Parse(r, bind, web.HardCeiling)
+	if err != nil {
+		return err
+	}
+	f := ListFilter{Limit: pg.Limit + 1}
+	if len(pg.After) == 2 {
+		t, err := time.Parse(time.RFC3339Nano, pg.After[0])
+		if err != nil || !isUUID(pg.After[1]) {
+			return web.InvalidField("?cursor", "The cursor is not valid for this list. Start again from the first page.")
+		}
+		f.AfterTime, f.AfterID = &t, pg.After[1]
+	}
+	rows, err := tx.ListReplies(r.Context(), th.ID, f)
+	if err != nil {
+		return err
+	}
+	page := web.Finish(s.pager(), pg, rows, func(rep ReplyRecord) []string {
+		return []string{rep.CreatedAt.UTC().Format(time.RFC3339Nano), rep.ID}
+	})
+	ids := make([]string, 0, len(page.Items))
+	for _, rep := range page.Items {
+		ids = append(ids, rep.AuthorID)
+	}
+	names := s.resolveNames(r.Context(), tx, ids)
+	items := make([]ReplyView, 0, len(page.Items))
+	for _, rep := range page.Items {
+		rep.AuthorName = names[rep.AuthorID]
+		items = append(items, rep.view())
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	return web.WriteJSON(w, http.StatusOK, web.List[ReplyView]{Items: items, NextCursor: page.NextCursor})
+}
+
+func (s *Server) createReply(w http.ResponseWriter, r *http.Request, tx Tx) error {
+	ident := r.PathValue("thread")
+	if !isThreadIdent(ident) {
+		return web.Problem(web.NotFound, "No such thread.")
+	}
+	var body struct {
+		Body     string `json:"body"`
+		Internal bool   `json:"internal"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	body.Body = strings.TrimSpace(body.Body)
+	if n := utf8.RuneCountInString(body.Body); n < 1 || n > 10000 {
+		return web.InvalidField("/body", "Body must have 1 to 10000 characters.")
+	}
+	th, err := tx.GetThread(r.Context(), ident)
+	if err != nil {
+		return err
+	}
+	state := callerState(r.Context())
+	if state.Caller.Suspended && (th.Type != "grievance" || body.Internal) {
+		return web.Problem(web.UserSuspended, "Suspended users may only reply to their grievances.")
+	}
+	if th.Status != "open" && th.Status != "in_progress" {
+		return web.Problem(web.InvalidTransition, "This thread is closed for replies.")
+	}
+	if body.Internal && !isHandler(state.Grants, th.Type, th.Audience, scopeFor(th.RunID, th.CourseID, th.OrgID)) {
+		return web.Problem(web.Forbidden, "Only a handler may post an internal reply.")
+	}
+	if err := tx.UpsertUser(r.Context(), state.Caller.ID, state.Caller.DisplayName); err != nil {
+		return err
+	}
+	rep, err := tx.CreateReply(r.Context(), th.ID, state.Caller.ID, body.Internal, body.Body)
+	if err != nil {
+		return err
+	}
+	rep.AuthorName = state.Caller.DisplayName
+	w.Header().Set("Location", "/forum/api/v1/replies/"+rep.ID)
+	w.Header().Set("ETag", web.ETag(rep.ID, rep.UpdatedAt))
+	w.Header().Set("Cache-Control", "private, no-store")
+	return web.WriteJSON(w, http.StatusCreated, rep.view())
+}
+
+func (s *Server) patchReply(w http.ResponseWriter, r *http.Request, tx Tx) error {
+	id := r.PathValue("id")
+	if !isUUID(id) {
+		return web.Problem(web.NotFound, "No such reply.")
+	}
+	var body struct {
+		Body string `json:"body"`
+	}
+	if err := readPatchJSON(r, &body); err != nil {
+		return err
+	}
+	body.Body = strings.TrimSpace(body.Body)
+	if n := utf8.RuneCountInString(body.Body); n < 1 || n > 10000 {
+		return web.InvalidField("/body", "Body must have 1 to 10000 characters.")
+	}
+	cur, err := tx.GetReply(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	if err := web.CheckIfMatch(r, web.ETag(cur.ID, cur.UpdatedAt)); err != nil {
+		return err
+	}
+	state := callerState(r.Context())
+	if cur.AuthorID != state.Caller.ID {
+		return web.Problem(web.Forbidden, "Only the reply author may edit a reply.")
+	}
+	updated, err := tx.UpdateReply(r.Context(), cur.ID, body.Body)
+	if err != nil {
+		return err
+	}
+	updated.AuthorName = s.resolveNames(r.Context(), tx, []string{updated.AuthorID})[updated.AuthorID]
+	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
+	w.Header().Set("Cache-Control", "private, no-store")
+	return web.WriteJSON(w, http.StatusOK, updated.view())
+}
+
+func (s *Server) setReplyStatus(w http.ResponseWriter, r *http.Request, tx Tx) error {
+	id := r.PathValue("id")
+	if !isUUID(id) {
+		return web.Problem(web.NotFound, "No such reply.")
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	body.Status = strings.TrimSpace(body.Status)
+	if body.Status != "visible" && body.Status != "hidden" && body.Status != "removed" {
+		return web.InvalidField("/status", "Status must be visible, hidden, or removed.")
+	}
+	cur, err := tx.GetReply(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	if err := web.CheckIfMatch(r, web.ETag(cur.ID, cur.UpdatedAt)); err != nil {
+		return err
+	}
+	th, err := tx.GetThread(r.Context(), cur.ThreadID)
+	if err != nil {
+		return err
+	}
+	state := callerState(r.Context())
+	if !isHandler(state.Grants, th.Type, th.Audience, scopeFor(th.RunID, th.CourseID, th.OrgID)) {
+		return web.Problem(web.Forbidden, "Only a handler may change reply status.")
+	}
+	if cur.Status == "removed" && body.Status != "removed" {
+		return web.Problem(web.InvalidTransition, "A removed reply stays removed.")
+	}
+	updated, err := tx.SetReplyStatus(r.Context(), cur.ID, body.Status)
+	if err != nil {
+		return err
+	}
+	updated.AuthorName = s.resolveNames(r.Context(), tx, []string{updated.AuthorID})[updated.AuthorID]
+	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
+	w.Header().Set("Cache-Control", "private, no-store")
+	return web.WriteJSON(w, http.StatusOK, updated.view())
+}
