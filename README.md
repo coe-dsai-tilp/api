@@ -23,7 +23,7 @@ merge; `master` is a separate history and is not included here.
 | Auth | Bearer tokens verified against the issuer (`OIDC_*`), or unsigned `dev:<name>` tokens when `DEV_AUTH=1` (local only, refused unless `APP_ENV=development`) |
 | Access | `access_check()` in the database over the scope chain Run → Course → Org → platform; permission names (e.g. `run.write`), never role names, in handlers |
 | Audit | An `AuditEvent` is written on every write |
-| Jobs | Endpoints that start work insert a queued `job` row in their own transaction; workers are separate services and pick jobs up |
+| Jobs | Endpoints that start work insert a queued `job` row in their own transaction. Nothing runs them yet; `cmd/worker` only does regular work |
 | Uploads | S3/MinIO multipart store (`internal/uploads`), configured via `S3_*` variables; upload endpoints refuse calls when no store is configured |
 
 ### Access policies used in the tables
@@ -200,6 +200,9 @@ current revision.
 | `S3_ENDPOINT`, `S3_REGION` | Upload store endpoint/region | `https://s3.ap-south-1.amazonaws.com`, `ap-south-1` |
 | `S3_UPLOADS_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | Upload store bucket (access key/secret required when set) | unset = uploads disabled |
 
+`cmd/worker` reads only `DATABASE_URL` and `WORKER_INTERVAL`, how often it works (default `1m`, from
+`1s` through `1h`).
+
 PostgreSQL 16+ is required. Put the database password in a password file
 (`%APPDATA%\postgresql\pgpass.conf` on Windows) rather than in the URL.
 In production, `CURSOR_SECRET` and `CONTENT_TOKEN_SECRET` are required and
@@ -218,6 +221,14 @@ go run ./cmd/migrate up
 DEV_AUTH=1 DATABASE_URL=postgres://postgres@localhost:5432/commons_dev go run ./cmd/api
 ```
 
+The worker moves runs to their next status when their dates come. Without it they keep the old one.
+It needs pgdb's `20261227010000_move_due_runs`. Its login only has to be a member of
+`commons_worker`, and more than one worker at a time is fine.
+
+```sh
+DATABASE_URL=postgres://postgres@localhost:5432/commons_dev go run ./cmd/worker
+```
+
 For uploads, also set `S3_UPLOADS_BUCKET`/`S3_ACCESS_KEY`/`S3_SECRET_KEY` (MinIO works as
 the endpoint). Internal endpoints need e.g.
 `SERVICE_TOKENS=forum=...,content=...,search=...` and the matching bearer token.
@@ -232,6 +243,7 @@ first for the QA folders).
 |---|---|
 | `cmd/api` | Server entry point (`main.go`) |
 | `cmd/migrate` | Migration tool |
+| `cmd/worker`, `internal/worker` | Regular work that no request starts: moving runs whose dates have come |
 | `internal/server` | Route wiring (the endpoint tables above come from here) |
 | `internal/users`, `internal/roles` | Identity, consents, notices, erasure, user admin, roles/grants |
 | `internal/catalogue` | Orgs, courses, runs reads/writes |
@@ -257,7 +269,8 @@ go test -count=1 ./...
 
 To test with the row-level policies of `rbac`, apply its migrations after Core's and set
 `TEST_APP_DATABASE_URL` to a login that is only a member of `commons_app`. The server then uses
-that login, and the fixtures use `TEST_DATABASE_URL`.
+that login, and the fixtures use `TEST_DATABASE_URL`. `TEST_WORKER_DATABASE_URL` does the same for
+the worker, with a member of `commons_worker`.
 
 The integration tests skip without `TEST_DATABASE_URL`, and `go test` still
 reports success. Latest validation, 2026-12-23: `go build`, `go vet`, `gofmt`
@@ -288,7 +301,7 @@ made; the collection expects 404 for their reads until one does.
 
 Job workers (revision builds, question-bank builds, repository creation and access sync,
 certificate issue, erasure) are separate services; this API only writes the queued `job`
-rows. No worker exists yet. Guardian messages for minors are not built: the email path is
+rows. Nothing runs them yet. Guardian messages for minors are not built: the email path is
 not designed, and a Job kind for them is proposed in
 [docs/proposals](docs/proposals/m18-guardian-notify.md). The other proposals there cover
 `user.login` and the search limits.
