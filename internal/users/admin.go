@@ -27,32 +27,6 @@ func canPlatform(ctx context.Context, q db.Q, userID, perm string) (bool, error)
 	return authz.Allowed(ctx, q, userID, perm, []authz.Scope{authz.Platform})
 }
 
-// orgMemberRead is true when $2 holds user.read at an Org, or at platform,
-// over u.id as a member of that Org. Membership is an active grant at the Org,
-// or at one of its Courses or Runs (data-model.md names Org and Run; Courses
-// and "active" were decided on 2026-12-23).
-var orgMemberRead = `EXISTS (
-	SELECT 1 FROM role_grant m
-	  LEFT JOIN run mr ON m.scope_type = 'run' AND mr.id = m.scope_id
-	  LEFT JOIN course mc ON mc.id = CASE m.scope_type WHEN 'course' THEN m.scope_id ELSE mr.course_id END
-	 WHERE m.user_id = u.id
-	   AND m.scope_type IN ('org', 'course', 'run')
-	   AND m.valid_from <= now()
-	   AND (m.valid_to IS NULL OR now() < m.valid_to)
-	   AND access_check($2, 'user.read',
-	     ` + authz.OrgChainSQL("CASE m.scope_type WHEN 'org' THEN m.scope_id ELSE mc.org_id END") + `))`
-
-// canReadUser reports user.read over the User.
-func canReadUser(ctx context.Context, q db.Q, callerID, userID string) (bool, error) {
-	ok, err := canPlatform(ctx, q, callerID, "user.read")
-	if err != nil || ok {
-		return ok, err
-	}
-	err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_user u WHERE u.id = $1 AND `+orgMemberRead+`)`,
-		userID, callerID).Scan(&ok)
-	return ok, err
-}
-
 func hasAnyRoleGrantPerm(ctx context.Context, q db.Q, userID string) (bool, error) {
 	var ok bool
 	err := q.QueryRow(ctx, `
@@ -84,28 +58,12 @@ func holdsOrgUserRead(ctx context.Context, q db.Q, userID string) (bool, error) 
 	return ok, err
 }
 
-// erasedUser is the answer to anyone who addresses an erased User: 410 to a
-// holder of user.read at an Org (api.md section 2, org_admin), 404 to the rest
-// _(assumed: the permission stands for the role)_. No personal data is sent,
-// so no user.read is audited.
-func (h *Handlers) erasedUser(ctx context.Context, callerID, userID string) error {
-	var erased bool
-	if err := h.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_user WHERE id = $1 AND status = 'erased')`,
-		userID).Scan(&erased); err != nil || !erased {
-		return err
-	}
-	ok, err := holdsOrgUserRead(ctx, h.Pool, callerID)
-	if err != nil {
-		return err
-	}
-	if ok {
-		return web.Problem(web.UserErased, "This user was erased.")
-	}
-	return web.Problem(web.NotFound, "No such user.")
-}
-
 // GetUser is GET /users/{id} (api.md section 5.1). Requires user.read over the
-// User. Audited.
+// User, which Core's read_user decides. Audited.
+//
+// An erased User is 410 to a holder of user.read at an Org (api.md section 2,
+// org_admin), 404 to the rest _(assumed: the permission stands for the role)_.
+// No personal data is sent then, so no user.read is audited.
 func (h *Handlers) GetUser(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	caller := auth.Caller(ctx)
@@ -113,26 +71,26 @@ func (h *Handlers) GetUser(w http.ResponseWriter, r *http.Request) error {
 	if !catalogue.IsUUID(id) {
 		return web.Problem(web.NotFound, "No such user.")
 	}
-	if err := h.erasedUser(ctx, caller.User.ID, id); err != nil {
-		return err
-	}
-	ok, err := canReadUser(ctx, h.Pool, caller.User.ID, id)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return web.Problem(web.NotFound, "No such user.")
-	}
 
 	var u *identity.User
-	err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
+	err := db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
 		var err error
-		u, err = identity.ByID(ctx, tx, id)
+		u, err = identity.ReadableByID(ctx, tx, id)
 		if db.NotFound(err) {
 			return web.Problem(web.NotFound, "No such user.")
 		}
 		if err != nil {
 			return err
+		}
+		if u.Status == identity.Erased {
+			ok, err := holdsOrgUserRead(ctx, tx, caller.User.ID)
+			if err != nil {
+				return err
+			}
+			if ok {
+				return web.Problem(web.UserErased, "This user was erased.")
+			}
+			return web.Problem(web.NotFound, "No such user.")
 		}
 		return audit.Write(ctx, tx, audit.Event{
 			Actor:      caller.User.ID,
@@ -177,11 +135,7 @@ func (h *Handlers) SearchUsers(w http.ResponseWriter, r *http.Request) error {
 	var id string
 	var name *string
 	err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `
-			SELECT id, legal_name
-			  FROM app_user
-			 WHERE lower(email) = lower($1)
-			   AND status <> 'erased'`, email).Scan(&id, &name)
+		err := tx.QueryRow(ctx, `SELECT id, legal_name FROM find_user_by_email($1)`, email).Scan(&id, &name)
 		if db.NotFound(err) {
 			return web.Problem(web.NotFound, "No such user.")
 		}
@@ -252,7 +206,7 @@ func (h *Handlers) LookupNames(w http.ResponseWriter, r *http.Request) error {
 	}
 	items := []lookupUserItem{}
 	err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id, display_name FROM app_user WHERE id = ANY($1::uuid[])`, ids)
+		rows, err := tx.Query(ctx, `SELECT id, display_name FROM forum_display_names($1::uuid[])`, ids)
 		if err != nil {
 			return err
 		}
@@ -294,38 +248,12 @@ func (h *Handlers) LookupUsers(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	hasUserRead, err := canPlatform(ctx, h.Pool, caller.User.ID, "user.read")
-	if err != nil {
-		return err
-	}
-
 	items := []lookupUserItem{}
 	err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
-		var rows pgx.Rows
-		var err error
-		if hasUserRead {
-			rows, err = tx.Query(ctx, `
-				SELECT id, display_name, legal_name
-				  FROM app_user
-				 WHERE id = ANY($1::uuid[])`, ids)
-		} else {
-			// Seen with user.read at an Org of theirs, or through "a grant that
-			// names them": the caller's own, or one at a scope where the caller
-			// holds role.read. Only the first gives the legal name.
-			rows, err = tx.Query(ctx, `
-				SELECT u.id, u.display_name, CASE WHEN m.read THEN u.legal_name END
-				  FROM app_user u
-				 CROSS JOIN LATERAL (SELECT `+orgMemberRead+` AS read) m
-				 WHERE u.id = ANY($1::uuid[])
-				   AND (m.read OR u.id = $2 OR EXISTS (
-				     SELECT 1 FROM role_grant g
-				       LEFT JOIN run ru ON g.scope_type = 'run' AND ru.id = g.scope_id
-				       LEFT JOIN course c ON c.id = CASE g.scope_type WHEN 'course' THEN g.scope_id ELSE ru.course_id END
-				      WHERE g.user_id = u.id
-				        AND access_check($2, 'role.read',
-				          `+authz.RunChainSQL("ru.id", "c.id", "CASE g.scope_type WHEN 'org' THEN g.scope_id ELSE c.org_id END")+`)))`,
-				ids, caller.User.ID)
-		}
+		// Core's lookup_users: seen with user.read, or through "a grant that
+		// names them": the caller's own, or one at a scope where the caller
+		// holds role.read. Only the first gives the legal name.
+		rows, err := tx.Query(ctx, `SELECT id, display_name, legal_name FROM lookup_users($1::uuid[])`, ids)
 		if err != nil {
 			return err
 		}

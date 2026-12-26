@@ -80,6 +80,13 @@ func ByID(ctx context.Context, q db.Q, id string) (*User, error) {
 	return scanUser(q.QueryRow(ctx, `SELECT `+userColumns+` FROM app_user WHERE id = $1`, id))
 }
 
+// ReadableByID finds a User for a caller who holds user.read over them, through
+// Core's read_user. pgx.ErrNoRows if there is none, or the caller may not. An
+// erased User is also returned to a holder of user.read at an Org.
+func ReadableByID(ctx context.Context, q db.Q, id string) (*User, error) {
+	return scanUser(q.QueryRow(ctx, `SELECT `+userColumns+` FROM read_user($1)`, id))
+}
+
 // ForUpdate locks and reads a User inside a transaction.
 func ForUpdate(ctx context.Context, tx pgx.Tx, id string) (*User, error) {
 	return scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM app_user WHERE id = $1 FOR UPDATE`, id))

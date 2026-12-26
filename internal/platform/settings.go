@@ -193,8 +193,8 @@ func (h *Handlers) PutSetting(w http.ResponseWriter, r *http.Request) error {
 
 // noticeConsentChange tells every User of a purpose whose notice changed
 // (api.md section 3, Producers: "Change of consent_notices", kind consent).
-// The spec sends these through a notice.fanout Job, which Core's job table
-// does not have yet, so they are written here _(stop-gap)_.
+// The spec sends these through a notice.fanout Job, which has no worker yet,
+// so Core's notify_consent_change writes them here _(stop-gap)_.
 func noticeConsentChange(ctx context.Context, tx pgx.Tx, oldRaw, newRaw json.RawMessage) error {
 	type n struct {
 		Purpose       string `json:"purpose"`
@@ -225,9 +225,7 @@ func noticeConsentChange(ctx context.Context, tx pgx.Tx, oldRaw, newRaw json.Raw
 	}
 	sort.Strings(purposes)
 	for _, p := range purposes {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO notice (user_id, kind, text)
-			SELECT id, 'consent', $1 FROM app_user WHERE status <> 'erased'`,
+		if _, err := tx.Exec(ctx, `SELECT notify_consent_change($1)`,
 			"The privacy notice for "+p+" changed. Please review it."); err != nil {
 			return err
 		}
