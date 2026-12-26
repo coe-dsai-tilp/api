@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -70,6 +71,52 @@ func TestCompletionIsAuditedOnce(t *testing.T) {
 		}
 		e.wantCompletedOnce(id)
 	})
+}
+
+// Marking an item done and completing at the same moment must not wait for each
+// other in the database, which would end one of them with a 500. The test holds
+// the second item, so that Complete stops halfway while the other request comes in.
+func TestCompleteWhileMarkingDone(t *testing.T) {
+	e := setup(t)
+	u, run, id := e.learner("both")
+	put := func(item int, state string) resp {
+		return e.do("PUT", fmt.Sprintf("/enrolments/%s/progress/%s-0%d", id, run, item), u, "application/json", `{"state":"`+state+`"}`)
+	}
+	e.expect(put(1, "in_progress"), 200, "")
+	e.expect(put(2, "in_progress"), 200, "")
+
+	tx, err := e.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `SELECT 1 FROM progress WHERE enrolment_id = $1 AND item_id = $2 FOR UPDATE`, id, run+"-02"); err != nil {
+		t.Fatal(err)
+	}
+	// waiting returns once n requests wait for a lock.
+	waiting := func(n string) {
+		t.Helper()
+		for range 200 {
+			if e.scalar(`SELECT count(*)::text FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == n {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("not %s requests waiting", n)
+	}
+	completed, marked := make(chan resp, 1), make(chan resp, 1)
+	go func() {
+		completed <- e.do("POST", "/enrolments/"+id+"/complete", u, "application/json", `{"mark_items_done":true}`)
+	}()
+	waiting("1")
+	go func() { marked <- put(1, "done") }()
+	waiting("2")
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(<-completed, 200, "")
+	e.expect(<-marked, 200, "")
+	e.wantCompletedOnce(id)
 }
 
 func TestCompletionRefused(t *testing.T) {
