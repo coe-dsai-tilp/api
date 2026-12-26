@@ -163,6 +163,11 @@ type createGrantsReq struct {
 	ValidTo   *string    `json:"valid_to"`
 }
 
+// roleHeld is the refusal of a grant that overlaps one the User already has.
+func roleHeld(role string) error {
+	return web.Problem(web.RoleAlreadyHeld, "The user already holds the role "+role+" at this scope for some of this time.").With("role", role)
+}
+
 // CreateGrants is POST /role-grants (api.md section 5.2).
 // One grant per role, all or nothing (403). Returns 201 with an array, no Location.
 // A learner grant on a run creates or reactivates the Enrolment (flow 4).
@@ -179,6 +184,11 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 	}
 	if len(req.Roles) == 0 {
 		return web.InvalidField("/roles", "Provide at least one role.")
+	}
+	for i, roleName := range req.Roles {
+		if slices.Contains(req.Roles[:i], roleName) {
+			return web.InvalidField("/roles", "%s is listed twice.", roleName)
+		}
 	}
 
 	validFrom := time.Now()
@@ -233,6 +243,12 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 			runIDForAudit = scopeID
 		}
 
+		// One request at a time gives roles to this User. So the check for a
+		// grant that is already there sees what another request has just made.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('role-grant:' || $1, 0))`, req.User); err != nil {
+			return err
+		}
+
 		for _, roleName := range req.Roles {
 			var grantID string
 			if roleName == "learner" {
@@ -262,6 +278,23 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 					}
 					return err
 				}
+				// Two grants in force together would leave the role in place when
+				// one of them is ended. One that has ended is history, and one that
+				// starts when the other ends is a renewal: both are fine.
+				var held bool
+				if err := tx.QueryRow(ctx, `
+					SELECT EXISTS (
+						SELECT 1 FROM role_grant
+						 WHERE user_id = $1 AND role_id = $2 AND scope_type = $3
+						   AND scope_id IS NOT DISTINCT FROM $4::uuid
+						   AND (valid_to IS NULL OR (valid_to > valid_from AND valid_to > greatest(now(), $5::timestamptz)))
+						   AND ($6::timestamptz IS NULL OR valid_from < $6))`,
+					req.User, roleID, req.Scope.Type, scopeParam, validFrom, validTo).Scan(&held); err != nil {
+					return err
+				}
+				if held {
+					return roleHeld(roleName)
+				}
 				if err := tx.QueryRow(ctx, `
 					INSERT INTO role_grant (user_id, role_id, scope_type, scope_id, valid_from, valid_to, granted_by)
 					VALUES ($1, $2, $3, $4::uuid, $5, $6, $7)
@@ -270,6 +303,10 @@ func (h *Handlers) CreateGrants(w http.ResponseWriter, r *http.Request) error {
 					var pe *pgconn.PgError
 					if errors.As(err, &pe) && pe.ConstraintName == "role_grant_user_id_fkey" {
 						return web.InvalidField("/user", "No such user.")
+					}
+					// rbac's rule, for a grant the check above could not see.
+					if errors.As(err, &pe) && pe.ConstraintName == "role_grant_open_uniq" {
+						return roleHeld(roleName)
 					}
 					return err
 				}

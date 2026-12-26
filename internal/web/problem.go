@@ -47,6 +47,7 @@ var (
 	EnrolmentClosed        = Kind{"enrolment-closed", 409, "Enrolment is closed"}
 	RunFull                = Kind{"run-full", 409, "The run is full"}
 	AlreadyEnrolled        = Kind{"already-enrolled", 409, "Already enrolled"}
+	RoleAlreadyHeld        = Kind{"role-already-held", 409, "The user already holds this role"}
 	PreconditionRequired   = Kind{"precondition-required", 428, "If-Match is required"}
 	PreconditionFailed     = Kind{"precondition-failed", 412, "The resource has changed"}
 	IdempotencyKeyReuse    = Kind{"idempotency-key-reuse", 422, "The Idempotency-Key was used with a different request"}
