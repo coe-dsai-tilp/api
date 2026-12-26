@@ -312,6 +312,11 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) error {
 			if err != nil {
 				return err
 			}
+			// Lock the Enrolment before its progress, as ProgressPut does. In the
+			// other order, the two could wait for each other.
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM enrolment WHERE id=$1 FOR UPDATE`, e.ID); err != nil {
+				return err
+			}
 			for _, itemID := range rev.ItemIDs {
 				if !hiddenItem(rev.Manifest, itemID) {
 					if _, err := tx.Exec(ctx, `INSERT INTO progress (enrolment_id,item_id,state) VALUES ($1,$2,'done') ON CONFLICT (enrolment_id,item_id) DO UPDATE SET state='done'`, e.ID, itemID); err != nil {
