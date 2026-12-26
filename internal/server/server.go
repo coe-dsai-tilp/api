@@ -192,6 +192,7 @@ func New(d Deps) http.Handler {
 	// the User's own token; a suspended User is answered too.
 	route("GET "+v1+"/users/me/permissions", auth.PrivacyCall, in.Permissions)
 	internal("GET /internal/runs/{run}/scope", []string{service.Forum}, in.RunScope)
+	internal("GET /internal/runs/settings", []string{service.Search}, in.RunSettings)
 	internal("POST /internal/notices", []string{service.Forum}, in.Notice)
 	internal("GET /internal/gated-auth", []string{service.Content}, in.GatedAuth)
 

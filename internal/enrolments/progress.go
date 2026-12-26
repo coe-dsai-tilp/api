@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/coe-dsai-tilp/api/internal/access"
-	"github.com/coe-dsai-tilp/api/internal/audit"
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/catalogue"
 	"github.com/coe-dsai-tilp/api/internal/db"
@@ -111,6 +110,23 @@ type revisionForProgress struct {
 	Manifest json.RawMessage `json:"manifest"`
 }
 
+// complete ends the Enrolment through Core's complete_self and queues the
+// certificate Job, both in tx. The function writes the enrolment.complete
+// AuditEvent itself, so callers must not. A learner may not set the status
+// directly (rbac's enrolment policy). It refuses an Enrolment that is not
+// enrolled, and a suspended Run.
+func complete(ctx context.Context, tx pgx.Tx, enrolmentID string) error {
+	_, err := tx.Exec(ctx, `SELECT complete_self($1, nullif($2, '')::inet, nullif($3, ''))`,
+		enrolmentID, web.ClientIP(ctx), web.RequestID(ctx))
+	if msg, _, ok := db.Raised(err); ok && msg == "invalid-transition" {
+		return web.Problem(web.InvalidTransition, "Only an enrolled learner can complete this enrolment, and not while the run is suspended.")
+	}
+	if err != nil {
+		return err
+	}
+	return jobs.QueueCertificate(ctx, tx, enrolmentID)
+}
+
 func hiddenItem(raw json.RawMessage, itemID string) bool {
 	var m struct {
 		Items []struct {
@@ -207,6 +223,13 @@ func (h *Handlers) ProgressPut(w http.ResponseWriter, r *http.Request) error {
 		if !decision.Allowed() {
 			return decision.Problem()
 		}
+		// Lock the Enrolment, after the Run as Core's functions do. Of two
+		// requests that finish the last items together, the second then sees
+		// the first one's progress and status.
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT status FROM enrolment WHERE id=$1 FOR UPDATE`, e.ID).Scan(&status); err != nil {
+			return err
+		}
 		var existing string
 		err = tx.QueryRow(ctx, `SELECT state FROM progress WHERE enrolment_id=$1 AND item_id=$2 FOR UPDATE`, e.ID, itemID).Scan(&existing)
 		if err != nil && !db.NotFound(err) {
@@ -226,19 +249,13 @@ func (h *Handlers) ProgressPut(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		out = &progressJSON{ItemID: outItem, State: outState, LastPosition: outPos, updated: outUpdated, UpdatedAt: ist.Of(outUpdated)}
-		if e.Status == "enrolled" {
+		if status == "enrolled" {
 			var done int
 			if err := tx.QueryRow(ctx, `SELECT count(*) FROM jsonb_array_elements_text($2::jsonb) i(item_id) WHERE NOT EXISTS (SELECT 1 FROM progress p WHERE p.enrolment_id=$1 AND p.item_id=i.item_id AND p.state='done')`, e.ID, mustJSON(nonHiddenItemIDs(rev))).Scan(&done); err != nil {
 				return err
 			}
 			if done == 0 {
-				if _, err := tx.Exec(ctx, `UPDATE enrolment SET status='completed' WHERE id=$1`, e.ID); err != nil {
-					return err
-				}
-				if err := jobs.QueueCertificate(ctx, tx, e.ID); err != nil {
-					return err
-				}
-				return audit.Write(ctx, tx, audit.Event{Actor: caller.ID, Action: "enrolment.complete", ObjectType: "enrolment", ObjectID: e.ID, OrgID: run.OrgID, RunID: run.ID})
+				return complete(ctx, tx, e.ID)
 			}
 		}
 		return nil
@@ -282,18 +299,12 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		var status string
-		if err := tx.QueryRow(ctx, `SELECT status FROM enrolment WHERE id=$1 FOR UPDATE`, e.ID).Scan(&status); err != nil {
-			return err
-		}
-		if status != "enrolled" {
+		// complete_self checks this again under its locks. Here it only gives
+		// the refusal before any progress is written.
+		if e.Status != "enrolled" {
 			return web.Problem(web.InvalidTransition, "Only an enrolled learner can complete this enrolment.")
 		}
-		var runRef string
-		if err := tx.QueryRow(ctx, `SELECT run_id::text FROM enrolment WHERE id=$1`, e.ID).Scan(&runRef); err != nil {
-			return err
-		}
-		if _, err := openRun(ctx, tx, caller.ID, runRef); err != nil {
+		if _, err := openRun(ctx, tx, caller.ID, e.Run.ID); err != nil {
 			return err
 		}
 		if req.MarkItemsDone {
@@ -309,18 +320,7 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) error {
 				}
 			}
 		}
-		_, err = tx.Exec(ctx, `UPDATE enrolment SET status='completed' WHERE id=$1`, e.ID)
-		if err != nil {
-			return err
-		}
-		var runID, orgID string
-		if err := tx.QueryRow(ctx, `SELECT e.run_id, ru.org_id FROM enrolment e JOIN run ru ON ru.id=e.run_id WHERE e.id=$1`, e.ID).Scan(&runID, &orgID); err != nil {
-			return err
-		}
-		if err := jobs.QueueCertificate(ctx, tx, e.ID); err != nil {
-			return err
-		}
-		return audit.Write(ctx, tx, audit.Event{Actor: caller.ID, Action: "enrolment.complete", ObjectType: "enrolment", ObjectID: e.ID, OrgID: orgID, RunID: runID})
+		return complete(ctx, tx, e.ID)
 	})
 	if err != nil {
 		return err
