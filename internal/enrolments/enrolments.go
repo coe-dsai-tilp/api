@@ -50,17 +50,25 @@ type enrolmentJSON struct {
 	createdAt time.Time
 }
 
-// total counts the items of the current revision. Items hidden in the
-// manifest should not count; manifests are not built yet, so all do.
+// The progress summary counts the items of the current revision that are not
+// hidden in its manifest, the same ones that complete an Enrolment.
 const enrolmentSelect = `
 	SELECT e.id, e.user_id, ru.id, c.code || '-' || ru.code, ru.name, e.status, e.enrolled_at,
 	       e.joined_rev, e.source, e.created_at, e.updated_at,
-	       (SELECT count(*) FROM progress p WHERE p.enrolment_id = e.id AND p.state = 'done'),
-	       (SELECT count(*) FROM progress p WHERE p.enrolment_id = e.id AND p.state = 'in_progress'),
-	       coalesce(jsonb_array_length(ru.revisions -> (ru.current_rev - 1) -> 'item_ids'), 0)
+	       s.done, s.in_progress, s.total
 	  FROM enrolment e
 	  JOIN run ru ON ru.id = e.run_id
-	  JOIN course c ON c.id = ru.course_id`
+	  JOIN course c ON c.id = ru.course_id
+	 CROSS JOIN LATERAL (
+	       SELECT count(*) AS total,
+	              count(*) FILTER (WHERE p.state = 'done') AS done,
+	              count(*) FILTER (WHERE p.state = 'in_progress') AS in_progress
+	         FROM jsonb_path_query(ru.revisions -> (ru.current_rev - 1), '$.item_ids[*]') AS i
+	         LEFT JOIN progress p ON p.enrolment_id = e.id AND p.item_id = i #>> '{}'
+	        WHERE NOT EXISTS (
+	              SELECT 1 FROM jsonb_path_query(ru.revisions -> (ru.current_rev - 1), '$.manifest.items[*]') AS x
+	               WHERE coalesce(nullif(x ->> 'item_id', ''), x ->> 'id') = i #>> '{}'
+	                 AND (x -> 'hidden' = 'true' OR x #> '{flags,hidden}' = 'true'))) s`
 
 func scan(row pgx.Row) (*enrolmentJSON, error) {
 	var e enrolmentJSON
