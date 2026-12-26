@@ -170,39 +170,31 @@ func (h *Handlers) Notice(w http.ResponseWriter, r *http.Request) error {
 
 	var n noticeJSON
 	err := db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
-		var status string
-		err := tx.QueryRow(ctx, `SELECT status FROM app_user WHERE id = $1`, b.User).Scan(&status)
-		if db.NotFound(err) || status == string(identity.Erased) {
+		var user, ref string
+		var created time.Time
+		var read *time.Time
+		var isNew bool
+		err := tx.QueryRow(ctx, `
+			SELECT id, user_id, ref, created_at, read_at, is_new FROM notify_forum($1, $2, $3, $4)`, b.User, forumText, b.Ref, key).
+			Scan(&n.ID, &user, &ref, &created, &read, &isNew)
+		if msg, _, ok := db.Raised(err); ok && msg == "not-found" {
 			return web.Problem(web.NotFound, "No such user.")
 		}
 		if err != nil {
 			return err
 		}
-		var user, ref string
-		var created time.Time
-		var read *time.Time
-		err = tx.QueryRow(ctx, `
-			INSERT INTO notice (user_id, kind, text, ref, idempotency_key) VALUES ($1, 'forum', $2, $3, $4)
-			ON CONFLICT (idempotency_key) DO NOTHING
-			RETURNING id, user_id, ref, created_at, read_at`, b.User, forumText, b.Ref, key).
-			Scan(&n.ID, &user, &ref, &created, &read)
-		if err == nil {
+		if isNew {
 			// The forum is a service, not a User, so the actor is null. A
 			// replay writes nothing, so it is not audited again.
 			err = audit.Write(ctx, tx, audit.Event{
 				Action: "notice.create", ObjectType: "user", ObjectID: user,
 				Detail: map[string]any{"notice": n.ID, "ref": ref, "service": "forum"},
 			})
-		} else if db.NotFound(err) {
-			err = tx.QueryRow(ctx, `
-				SELECT id, user_id, ref, created_at, read_at FROM notice WHERE idempotency_key = $1`, key).
-				Scan(&n.ID, &user, &ref, &created, &read)
-			if err == nil && (user != b.User || ref != b.Ref) {
-				return web.Problem(web.IdempotencyKeyReuse, "This Idempotency-Key was used with a different request.")
+			if err != nil {
+				return err
 			}
-		}
-		if err != nil {
-			return err
+		} else if user != b.User || ref != b.Ref {
+			return web.Problem(web.IdempotencyKeyReuse, "This Idempotency-Key was used with a different request.")
 		}
 		n.Kind, n.Text, n.CreatedAt, n.ReadAt = "forum", forumText, ist.Of(created), ist.OfPtr(read)
 		return nil
@@ -235,6 +227,9 @@ func (h *Handlers) GatedAuth(w http.ResponseWriter, r *http.Request) error {
 	if !catalogue.IsUUID(userID) {
 		return web.Problem(web.Unauthenticated, "No User for this request.")
 	}
+	// The proxy has verified this User, so the checks below run as them, and
+	// see what rbac's row-level policies let them see.
+	ctx = db.WithUser(ctx, userID)
 	u, err := identity.ByID(ctx, h.Pool, userID)
 	if db.NotFound(err) || (err == nil && u.Status == identity.Erased) {
 		return web.Problem(web.Unauthenticated, "No such user.")
