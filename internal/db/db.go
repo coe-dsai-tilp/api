@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -88,7 +89,38 @@ func Tx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error
 	if err := fn(tx); err != nil {
 		return MapError(err)
 	}
-	return MapError(tx.Commit(ctx))
+	err = tx.Commit(ctx)
+	if saved, ok := ctx.Value(savedKey{}).(*atomic.Bool); ok && !notSaved(err) {
+		saved.Store(true)
+	}
+	return MapError(err)
+}
+
+type savedKey struct{}
+
+// TrackSaved returns a ctx in which Tx records that it saved something, for
+// Saved to report.
+func TrackSaved(ctx context.Context) context.Context {
+	return context.WithValue(ctx, savedKey{}, new(atomic.Bool))
+}
+
+// Saved reports whether a Tx with this ctx has committed, or may have: when the
+// connection is lost during a commit, nobody can tell. The ctx must come from
+// TrackSaved.
+func Saved(ctx context.Context) bool {
+	saved, ok := ctx.Value(savedKey{}).(*atomic.Bool)
+	return ok && saved.Load()
+}
+
+// notSaved reports whether err, from a commit, means that nothing was saved: the
+// database refused it, or it was never sent.
+func notSaved(err error) bool {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		// FATAL ends the connection, and does not say how the commit went.
+		return pe.SeverityUnlocalized == "ERROR"
+	}
+	return errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err)
 }
 
 // MapError turns the database's own refusals into problem types. The

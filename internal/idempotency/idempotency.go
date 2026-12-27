@@ -10,9 +10,9 @@
 //   - Same key while the first request still runs: 409 idempotency-in-progress.
 //
 // Responses with a status of 500 or more are not stored, so a retry runs
-// the call again. A call that failed because its time was up may have saved its
-// work all the same, so its key stays in progress until it expires: a retry gets
-// a 409, and nothing is done twice.
+// the call again. But a call that failed after it saved its work, or that may
+// have saved it, keeps its key in progress until it expires: a retry gets a 409,
+// and nothing is done twice.
 //
 // A call with a key goes on when its client is gone, because the client will
 // retry. The retry then gets the response, and nothing is done twice.
@@ -112,7 +112,7 @@ func (s *Store) Wrap(next web.HandlerFunc) web.HandlerFunc {
 		if limit == 0 {
 			limit = defaultLimit
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), limit)
+		ctx, cancel := context.WithTimeout(db.TrackSaved(context.WithoutCancel(r.Context())), limit)
 		defer cancel()
 		r = r.WithContext(ctx)
 		claimed, err := s.claim(ctx, caller.User.ID, key, hash)
@@ -228,10 +228,10 @@ func (s *Store) save(ctx context.Context, userID, key string, rec *recorder) err
 }
 
 // failed releases the key of a call that failed, so that a retry runs it again.
-// Not at the limit: a commit that was cut off may have worked.
+// Not when its work is saved, or may be.
 func (s *Store) failed(ctx context.Context, userID, key string) {
-	if ctx.Err() != nil {
-		s.Log.WarnContext(ctx, "idempotency: call ended at its limit, key kept", "request_id", web.RequestID(ctx))
+	if db.Saved(ctx) || ctx.Err() != nil {
+		s.Log.WarnContext(ctx, "idempotency: failed call may have saved its work, key kept", "request_id", web.RequestID(ctx))
 		return
 	}
 	s.release(ctx, userID, key)
