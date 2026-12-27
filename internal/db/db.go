@@ -24,8 +24,13 @@ type Q interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// lockTimeout is how long a statement waits for a lock _(assumed)_. A call that
+// waits holds a connection, so a few of them could use up the pool.
+const lockTimeout = "5s"
+
 // Open connects and checks the connection. Every session runs in IST
-// (conduct.md, universal rule 1), whatever the server default is.
+// (conduct.md, universal rule 1), whatever the server default is. A
+// lock_timeout in url replaces ours.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
@@ -33,6 +38,9 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	}
 	cfg.ConnConfig.RuntimeParams["timezone"] = "Asia/Kolkata"
 	cfg.ConnConfig.RuntimeParams["application_name"] = "commons-api"
+	if _, set := cfg.ConnConfig.RuntimeParams["lock_timeout"]; !set {
+		cfg.ConnConfig.RuntimeParams["lock_timeout"] = lockTimeout
+	}
 	cfg.PrepareConn = setUserOnAcquire
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

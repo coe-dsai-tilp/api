@@ -10,7 +10,9 @@
 //   - Same key while the first request still runs: 409 idempotency-in-progress.
 //
 // Responses with a status of 500 or more are not stored, so a retry runs
-// the call again.
+// the call again. A call that failed because its time was up may have saved its
+// work all the same, so its key stays in progress until it expires: a retry gets
+// a 409, and nothing is done twice.
 //
 // A call with a key goes on when its client is gone, because the client will
 // retry. The retry then gets the response, and nothing is done twice.
@@ -50,7 +52,8 @@ var replayHeaders = []string{"Content-Type", "Location", "ETag", "Retry-After", 
 const defaultLimit = time.Minute
 
 // finishLimit is how long storing the response or releasing the key may take.
-const finishLimit = 5 * time.Second
+// It is long, because a key that is not released blocks retries for 24 hours.
+const finishLimit = 30 * time.Second
 
 // Store wraps handlers with the key rules.
 type Store struct {
@@ -125,7 +128,7 @@ func (s *Store) Wrap(next web.HandlerFunc) web.HandlerFunc {
 		if herr != nil {
 			var p *web.Error
 			if !errors.As(herr, &p) {
-				s.release(ctx, caller.User.ID, key)
+				s.failed(ctx, caller.User.ID, key)
 				return herr
 			}
 			rec = &recorder{header: http.Header{}}
@@ -135,7 +138,7 @@ func (s *Store) Wrap(next web.HandlerFunc) web.HandlerFunc {
 			rec.status = http.StatusOK
 		}
 		if rec.status >= 500 {
-			s.release(ctx, caller.User.ID, key)
+			s.failed(ctx, caller.User.ID, key)
 		} else if err := s.save(ctx, caller.User.ID, key, rec); err != nil {
 			s.Log.ErrorContext(ctx, "idempotency: response not stored", "err", err, "request_id", web.RequestID(ctx))
 		}
@@ -222,6 +225,16 @@ func (s *Store) save(ctx context.Context, userID, key string, rec *recorder) err
 		UPDATE idempotency_key SET response_status = $3, response_headers = $4, response_body = $5
 		 WHERE user_id = $1 AND key = $2`, userID, key, rec.status, hb, body)
 	return err
+}
+
+// failed releases the key of a call that failed, so that a retry runs it again.
+// Not at the limit: a commit that was cut off may have worked.
+func (s *Store) failed(ctx context.Context, userID, key string) {
+	if ctx.Err() != nil {
+		s.Log.WarnContext(ctx, "idempotency: call ended at its limit, key kept", "request_id", web.RequestID(ctx))
+		return
+	}
+	s.release(ctx, userID, key)
 }
 
 func (s *Store) release(ctx context.Context, userID, key string) {
