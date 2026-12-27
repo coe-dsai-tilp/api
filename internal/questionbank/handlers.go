@@ -3,6 +3,7 @@ package questionbank
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -172,7 +173,7 @@ func (h *Handlers) One(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	n, err := strconv.Atoi(r.PathValue("version_no"))
-	if err != nil || n < 1 {
+	if err != nil || n < 1 || n > math.MaxInt32 {
 		return web.Problem(web.NotFound, "No such question bank version.")
 	}
 	v, err := h.version(ctx, c, n, true)

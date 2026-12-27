@@ -3,6 +3,7 @@ package enrolments
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"time"
 
@@ -186,8 +187,8 @@ func (h *Handlers) ProgressPut(w http.ResponseWriter, r *http.Request) error {
 	if req.State != "not_started" && req.State != "in_progress" && req.State != "done" {
 		return web.InvalidField("/state", "state must be not_started, in_progress or done.")
 	}
-	if req.LastPosition != nil && *req.LastPosition < 0 {
-		return web.InvalidField("/last_position", "last_position must be zero or greater.")
+	if req.LastPosition != nil && (*req.LastPosition < 0 || *req.LastPosition > math.MaxInt32) {
+		return web.InvalidField("/last_position", "last_position must be from 0 to %d.", math.MaxInt32)
 	}
 	enrolID := r.PathValue("id")
 	itemID := r.PathValue("item_id")

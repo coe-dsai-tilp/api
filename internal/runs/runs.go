@@ -6,7 +6,9 @@ package runs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -143,8 +145,8 @@ func (f fields) check(requireDates bool) []web.FieldError {
 	if (f.AccessMode == "open" || f.AccessMode == "preview") && f.AccessAudience == nil {
 		add("/access_audience", "Set it (all or run_auditor) when access_mode is open or preview.")
 	}
-	if f.Capacity != nil && *f.Capacity < 1 {
-		add("/capacity", "A whole number of 1 or more, or null.")
+	if f.Capacity != nil && (*f.Capacity < 1 || *f.Capacity > math.MaxInt32) {
+		add("/capacity", fmt.Sprintf("A whole number from 1 to %d, or null.", math.MaxInt32))
 	}
 	if f.StartsAt != nil && f.EndsAt != nil && !f.EndsAt.After(*f.StartsAt) {
 		add("/ends_at", "Must be after starts_at.")

@@ -88,5 +88,41 @@ func ReadBody(r *http.Request, dst any, emptyOK bool, media ...string) ([]byte, 
 	if dec.More() {
 		return nil, Problem(MalformedRequest, "The body holds more than one JSON value.")
 	}
+	if bytes.Contains(raw, []byte(`\u0000`)) {
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, Problem(MalformedRequest, "The body is not valid JSON.")
+		}
+		if p, found := findZero("", v); found {
+			return nil, InvalidField(p, noZero)
+		}
+	}
 	return raw, nil
+}
+
+const noZero = "The zero character (U+0000) is not allowed."
+
+// findZero returns the pointer of a text in v that holds a zero character.
+// PostgreSQL cannot store one.
+func findZero(at string, v any) (string, bool) {
+	switch v := v.(type) {
+	case string:
+		return at, strings.Contains(v, "\x00")
+	case []any:
+		for i, e := range v {
+			if p, found := findZero(fmt.Sprintf("%s/%d", at, i), e); found {
+				return p, true
+			}
+		}
+	case map[string]any:
+		for k, e := range v {
+			if strings.Contains(k, "\x00") {
+				return at, true
+			}
+			if p, found := findZero(at+"/"+k, e); found {
+				return p, true
+			}
+		}
+	}
+	return "", false
 }

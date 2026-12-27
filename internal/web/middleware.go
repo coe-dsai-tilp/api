@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type ctxKey int
@@ -263,6 +264,30 @@ func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
 			)
 		})
 	}
+}
+
+// CheckURL refuses text in the path or the query that PostgreSQL cannot take:
+// a zero character, or bytes that are not UTF-8. No path has it, so there it is
+// a 404.
+func CheckURL(next http.Handler) http.Handler {
+	bad := func(s string) bool { return strings.Contains(s, "\x00") || !utf8.ValidString(s) }
+	return HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+		if bad(r.URL.Path) {
+			return Problem(NotFound, "No such endpoint.")
+		}
+		for k, vs := range r.URL.Query() {
+			if bad(k) {
+				return InvalidField("", "A query parameter has a name that is not valid text.")
+			}
+			for _, v := range vs {
+				if bad(v) {
+					return InvalidField("?"+k, "Must be valid UTF-8 text without the zero character (U+0000).")
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+		return nil
+	})
 }
 
 // Recover turns a panic into 500 internal and logs the stack.
