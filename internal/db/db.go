@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -24,8 +25,13 @@ type Q interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// lockTimeout is how long a statement waits for a lock _(assumed)_. A call that
+// waits holds a connection, so a few of them could use up the pool.
+const lockTimeout = "5s"
+
 // Open connects and checks the connection. Every session runs in IST
-// (conduct.md, universal rule 1), whatever the server default is.
+// (conduct.md, universal rule 1), whatever the server default is. A
+// lock_timeout in url replaces ours.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
@@ -33,6 +39,9 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	}
 	cfg.ConnConfig.RuntimeParams["timezone"] = "Asia/Kolkata"
 	cfg.ConnConfig.RuntimeParams["application_name"] = "commons-api"
+	if _, set := cfg.ConnConfig.RuntimeParams["lock_timeout"]; !set {
+		cfg.ConnConfig.RuntimeParams["lock_timeout"] = lockTimeout
+	}
 	cfg.PrepareConn = setUserOnAcquire
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -80,7 +89,38 @@ func Tx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error
 	if err := fn(tx); err != nil {
 		return MapError(err)
 	}
-	return MapError(tx.Commit(ctx))
+	err = tx.Commit(ctx)
+	if saved, ok := ctx.Value(savedKey{}).(*atomic.Bool); ok && !notSaved(err) {
+		saved.Store(true)
+	}
+	return MapError(err)
+}
+
+type savedKey struct{}
+
+// TrackSaved returns a ctx in which Tx records that it saved something, for
+// Saved to report.
+func TrackSaved(ctx context.Context) context.Context {
+	return context.WithValue(ctx, savedKey{}, new(atomic.Bool))
+}
+
+// Saved reports whether a Tx with this ctx has committed, or may have: when the
+// connection is lost during a commit, nobody can tell. The ctx must come from
+// TrackSaved.
+func Saved(ctx context.Context) bool {
+	saved, ok := ctx.Value(savedKey{}).(*atomic.Bool)
+	return ok && saved.Load()
+}
+
+// notSaved reports whether err, from a commit, means that nothing was saved: the
+// database refused it, or it was never sent.
+func notSaved(err error) bool {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		// FATAL ends the connection, and does not say how the commit went.
+		return pe.SeverityUnlocalized == "ERROR"
+	}
+	return errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err)
 }
 
 // MapError turns the database's own refusals into problem types. The
