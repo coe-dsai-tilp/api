@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/db"
@@ -150,6 +152,39 @@ func TestUploadCompletedInTheStoreOnly(t *testing.T) {
 		if s := e.scalar(`SELECT status FROM upload WHERE id = $1`, id); s != "open" {
 			t.Fatalf("status = %s, want open", s)
 		}
+	}
+
+	// A build takes the upload while it is being deleted. The file stays.
+	id = begin()
+	e.expect(e.do("POST", "/uploads/"+id+"/complete", author, "", ""), 200, "")
+	tx, err := e.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var pid int
+	if err := tx.QueryRow(t.Context(), `SELECT pg_backend_pid() FROM upload WHERE id = $1 FOR UPDATE`, id).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), `INSERT INTO job (kind, run_id, upload_id) SELECT 'revision.build', run_id, id FROM upload WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	deleted := make(chan resp, 1)
+	go func() { deleted <- e.do("DELETE", "/uploads/"+id, author, "", "") }()
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if e.scalar(`SELECT count(*)::text FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, pid) != "0" {
+			break
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(<-deleted, 409, "upload-unusable")
+	s3.mu.Lock()
+	_, kept := s3.files["/b/uploads/"+id]
+	s3.mu.Unlock()
+	if !kept {
+		t.Fatal("the file of a job is gone")
 	}
 
 	// It can be deleted too, with its object.

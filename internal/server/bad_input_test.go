@@ -40,6 +40,12 @@ func TestValuesTheDatabaseCannotTake(t *testing.T) {
 	post(runs, author, `{"name": "X", "meta": {"a": ["b", "\u0000"]}}`, "/meta/a/1")
 	post(runs, author, `{"name": "X", "capacity": 2147483648}`, "/capacity")
 	post(runs, author, `{"name": "X", "capacity": 99999999999999999999}`, "/capacity")
+	for _, rules := range []string{`"\ud800"`, `"\udc00"`, `"\ud800\u0041"`, "\"\xff\""} {
+		post(runs, author, `{"name": "X", "certificate_rules": {"a": `+rules+`}}`, "errors")
+	}
+	e.expect(e.do("POST", runs, author, "application/json",
+		`{"name": "X", "certificate_rules": {"a": "\ud83d\ude00 \\ud800 é"}}`), 201, "")
+	e.expect(e.do("GET", "/runs/"+open+"/revisions/2147483648", author, "", ""), 404, "not-found")
 	e.expect(e.do("POST", runs, author, "application/json", `{"name": "a\\u0000b", "capacity": 2147483647}`), 201, "")
 
 	r := e.do("GET", "/runs/"+open, author, "", "")

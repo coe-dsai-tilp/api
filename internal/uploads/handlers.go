@@ -460,41 +460,42 @@ func (h *Handlers) Delete(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if u.Status == "aborted" || u.Status == "expired" {
-		w.WriteHeader(http.StatusNoContent)
-		return nil
-	}
-	var used bool
-	if err := h.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM job WHERE upload_id=$1)`, u.ID).Scan(&used); err != nil {
-		return err
-	}
-	if used {
-		return web.Problem(web.UploadUnusable, "A job already uses this upload.")
-	}
-	switch u.Status {
-	case "open":
-		err := h.Store.Abort(ctx, u.S3Key, u.S3UploadID)
-		if errors.Is(err, ErrNotFound) {
-			// An earlier call completed or aborted it, and ended before it
-			// could write that down.
-			err = h.Store.DeleteObject(ctx, u.S3Key)
-		}
-		if err != nil {
+	err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
+		// The lock is held until the file is gone. A build locks the row too, so
+		// no Job starts to use the upload meanwhile. What was read before may be old.
+		if err := tx.QueryRow(ctx, `SELECT status FROM upload WHERE id=$1 FOR UPDATE`, u.ID).Scan(&u.Status); err != nil {
 			return err
 		}
-	case "complete":
+		if u.Status == "aborted" || u.Status == "expired" {
+			return nil
+		}
+		var used bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM job WHERE upload_id=$1)`, u.ID).Scan(&used); err != nil {
+			return err
+		}
+		if used {
+			return web.Problem(web.UploadUnusable, "A job already uses this upload.")
+		}
+		switch u.Status {
+		case "open":
+			// Not found: an earlier call completed or aborted it, and ended
+			// before it could write that down. There may be an object then.
+			if err := h.Store.Abort(ctx, u.S3Key, u.S3UploadID); err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		case "complete":
+		default:
+			return web.Problem(web.UploadClosed, "The upload is already closed.")
+		}
 		if err := h.Store.DeleteObject(ctx, u.S3Key); err != nil {
 			return err
 		}
-	default:
-		return web.Problem(web.UploadClosed, "The upload is already closed.")
-	}
-	if err := db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE upload SET status='aborted' WHERE id=$1`, u.ID); err != nil {
 			return err
 		}
 		return audit.Write(ctx, tx, audit.Event{Actor: caller.ID, Action: "upload.abort", ObjectType: "upload", ObjectID: u.ID, OrgID: u.OrgID, RunID: u.RunID})
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

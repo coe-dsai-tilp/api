@@ -99,9 +99,48 @@ func TestKnownKeysWhileTheBrokerHangs(t *testing.T) {
 		}
 	})
 	<-done
+	ti.settle()
 	ti.clock = ti.clock.Add(keyTTL)
-	if _, err := ti.oidc.Verify(context.Background(), ti.sign(ti.header(), ti.claims())); err != nil {
-		t.Fatalf("old key set: %v", err)
+	tok = ti.sign(ti.header(), ti.claims())
+	within(t, 250*time.Millisecond, "a known key of an old set", func() {
+		if _, err := ti.oidc.Verify(context.Background(), tok); err != nil {
+			t.Error(err)
+		}
+	})
+	ti.settle()
+	if n := hits.Load(); n != 2 {
+		t.Fatalf("fetches = %d, want 2", n)
+	}
+}
+
+// settle waits until no fetch runs.
+func (ti *testIssuer) settle() {
+	for {
+		ti.oidc.mu.Lock()
+		fetching := ti.oidc.fetching
+		ti.oidc.mu.Unlock()
+		if fetching == nil {
+			return
+		}
+		<-fetching
+	}
+}
+
+// A key that the broker took away counts until the refresh is done, not longer.
+func TestRemovedKeyIsRefusedAfterTheRefresh(t *testing.T) {
+	ti := newIssuer(t)
+	old := ti.header()
+	if _, err := ti.oidc.Verify(context.Background(), ti.sign(old, ti.claims())); err != nil {
+		t.Fatal(err)
+	}
+	ti.kid, ti.clock = "k2", ti.clock.Add(keyTTL)
+	tok := ti.sign(old, ti.claims())
+	if _, err := ti.oidc.Verify(context.Background(), tok); err != nil {
+		t.Fatalf("during the refresh: %v", err)
+	}
+	ti.settle()
+	if _, err := ti.oidc.Verify(context.Background(), tok); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("after the refresh: %v, want an invalid token", err)
 	}
 }
 

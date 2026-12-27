@@ -189,8 +189,10 @@ func audienceHas(raw json.RawMessage, want string) bool {
 }
 
 // key returns the public key for kid, fetching the key set when it is stale
-// or the kid is unknown (the broker rotated its keys). Requests that need the
-// key set wait for one fetch together, and the others do not wait.
+// or the kid is unknown (the broker rotated its keys). Requests with an unknown
+// kid wait for one fetch together. Those with a known one do not wait: a key
+// from a stale set still counts until the fetch in the background is done, or
+// for as long as the broker is down.
 func (o *OIDC) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	o.mu.Lock()
 	k, known := o.keys[kid]
@@ -208,6 +210,9 @@ func (o *OIDC) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	}
 	fetching := o.fetching
 	o.mu.Unlock()
+	if known {
+		return k, nil
+	}
 
 	if fetching != nil {
 		select {
@@ -219,8 +224,6 @@ func (o *OIDC) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if k, ok := o.keys[kid]; ok {
-		// Also when the fetch failed: keep serving with the keys we have if
-		// the broker is briefly down.
 		return k, nil
 	}
 	if o.fetchErr != nil {

@@ -8,7 +8,9 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // MaxBodyBytes caps JSON request bodies. Uploads use their own path.
@@ -88,6 +90,14 @@ func ReadBody(r *http.Request, dst any, emptyOK bool, media ...string) ([]byte, 
 	if dec.More() {
 		return nil, Problem(MalformedRequest, "The body holds more than one JSON value.")
 	}
+	// Go replaces such text, but PostgreSQL refuses it in JSON that is stored as
+	// it was sent.
+	if !utf8.Valid(raw) {
+		return nil, InvalidField("", "The body is not valid UTF-8.")
+	}
+	if loneSurrogate(raw) {
+		return nil, InvalidField("", `The body holds half of a surrogate pair, such as "\\ud800", which is not a character.`)
+	}
 	if bytes.Contains(raw, []byte(`\u0000`)) {
 		var v any
 		if err := json.Unmarshal(raw, &v); err != nil {
@@ -98,6 +108,34 @@ func ReadBody(r *http.Request, dst any, emptyOK bool, media ...string) ([]byte, 
 		}
 	}
 	return raw, nil
+}
+
+// loneSurrogate reports a \u escape in valid JSON that is half of a pair.
+func loneSurrogate(raw []byte) bool {
+	unit := func(i int) uint64 { // of the escape at i, or 0
+		if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' {
+			return 0
+		}
+		n, _ := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
+		return n
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		switch n := unit(i); {
+		case n >= 0xD800 && n < 0xDC00:
+			if low := unit(i + 6); low < 0xDC00 || low > 0xDFFF {
+				return true
+			}
+			i += 11
+		case n >= 0xDC00 && n <= 0xDFFF:
+			return true
+		default:
+			i++ // the escaped character, which may be a backslash
+		}
+	}
+	return false
 }
 
 const noZero = "The zero character (U+0000) is not allowed."
