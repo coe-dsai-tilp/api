@@ -206,6 +206,7 @@ func New(d Deps) http.Handler {
 		web.AccessLog(d.Log),
 		web.Recover(d.Log),
 		web.SecurityHeaders(d.CORSOrigins),
+		web.CheckURL,
 		// Last, so a 429 is logged and carries the headers above.
 		web.CourseSearchRateLimit(d.CourseSearchRateLimit),
 	)

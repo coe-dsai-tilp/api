@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,8 +30,14 @@ type Store interface {
 	Complete(context.Context, string, string, []Part) error
 	Abort(context.Context, string, string) error
 	DeleteObject(context.Context, string) error
+	// ObjectSize is the size of a stored object, or ok false if there is none.
+	ObjectSize(context.Context, string) (size int64, ok bool, err error)
 	PresignGet(string, time.Duration) (string, time.Time, error)
 }
+
+// ErrNotFound means that the store has no such upload or object. A multipart
+// upload is gone once it is completed or aborted.
+var ErrNotFound = errors.New("not found in the store")
 
 // S3 implements the small multipart API used by this service. It uses
 // path-style addressing so it works with MinIO as well as AWS S3.
@@ -112,7 +119,11 @@ func (s *S3) request(ctx context.Context, method, key, query string, body []byte
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("S3 %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		err := fmt.Errorf("S3 %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		if resp.StatusCode == http.StatusNotFound {
+			err = fmt.Errorf("%w: %w", ErrNotFound, err)
+		}
+		return nil, err
 	}
 	return resp, nil
 }
@@ -229,6 +240,17 @@ func (s *S3) DeleteObject(ctx context.Context, key string) error {
 		return err
 	}
 	return r.Body.Close()
+}
+
+func (s *S3) ObjectSize(ctx context.Context, key string) (int64, bool, error) {
+	r, err := s.request(ctx, "HEAD", key, "", nil, nil)
+	if errors.Is(err, ErrNotFound) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return r.ContentLength, true, r.Body.Close()
 }
 
 func (s *S3) PresignGet(key string, ttl time.Duration) (string, time.Time, error) {

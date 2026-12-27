@@ -3,6 +3,7 @@ package revisions
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -134,7 +135,7 @@ func (h *Handlers) One(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	n, err := strconv.Atoi(r.PathValue("rev_no"))
-	if err != nil || n < 1 {
+	if err != nil || n < 1 || n > math.MaxInt32 {
 		return web.Problem(web.NotFound, "No such revision.")
 	}
 	var value json.RawMessage

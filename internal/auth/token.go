@@ -62,13 +62,20 @@ type OIDC struct {
 	mu        sync.Mutex
 	keys      map[string]*rsa.PublicKey
 	fetchedAt time.Time
+	fetching  chan struct{} // closed when the running fetch ends; nil if none runs
+	fetchErr  error         // of the last fetch
+	failedAt  time.Time
 }
 
 // keyTTL is how long fetched keys are trusted before a refresh; minRefetch
-// stops an attacker forcing a fetch per request with unknown key ids.
+// stops an attacker forcing a fetch per request with unknown key ids. A fetch
+// may take fetchLimit, and after one that failed the next waits for retryFetch
+// _(assumed)_, so that a broker that hangs does not slow down every request.
 const (
 	keyTTL     = time.Hour
 	minRefetch = time.Minute
+	fetchLimit = 5 * time.Second
+	retryFetch = 5 * time.Second
 )
 
 func (o *OIDC) now() time.Time {
@@ -182,29 +189,64 @@ func audienceHas(raw json.RawMessage, want string) bool {
 }
 
 // key returns the public key for kid, fetching the key set when it is stale
-// or the kid is unknown (the broker rotated its keys).
+// or the kid is unknown (the broker rotated its keys). Requests with an unknown
+// kid wait for one fetch together. Those with a known one do not wait: a key
+// from a stale set still counts until the fetch in the background is done, or
+// for as long as the broker is down.
 func (o *OIDC) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	if k, ok := o.keys[kid]; ok && o.now().Sub(o.fetchedAt) < keyTTL {
+	k, known := o.keys[kid]
+	age := o.now().Sub(o.fetchedAt)
+	if known && age < keyTTL {
+		o.mu.Unlock()
 		return k, nil
 	}
-	if o.now().Sub(o.fetchedAt) >= minRefetch || o.keys == nil {
-		keys, err := o.fetch(ctx)
-		if err != nil {
-			// Keep serving with the keys we have if the broker is briefly down.
-			if k, ok := o.keys[kid]; ok {
-				return k, nil
-			}
-			return nil, fmt.Errorf("fetch signing keys: %w", err)
-		}
-		o.keys, o.fetchedAt = keys, o.now()
+	if o.fetching == nil && (o.keys == nil || age >= minRefetch) &&
+		(o.fetchErr == nil || o.now().Sub(o.failedAt) >= retryFetch) {
+		o.fetching = make(chan struct{})
+		// The fetch is for everyone who waits, so it does not end with the
+		// request that started it.
+		go o.refresh(context.WithoutCancel(ctx), o.fetching)
 	}
+	fetching := o.fetching
+	o.mu.Unlock()
+	if known {
+		return k, nil
+	}
+
+	if fetching != nil {
+		select {
+		case <-fetching:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if k, ok := o.keys[kid]; ok {
 		return k, nil
 	}
+	if o.fetchErr != nil {
+		return nil, fmt.Errorf("fetch signing keys: %w", o.fetchErr)
+	}
 	return nil, fmt.Errorf("%w: unknown key id %q", ErrInvalidToken, kid)
+}
+
+// refresh fetches the key set, keeps it or the error, and closes done.
+func (o *OIDC) refresh(ctx context.Context, done chan struct{}) {
+	ctx, cancel := context.WithTimeout(ctx, fetchLimit)
+	defer cancel()
+	keys, err := o.fetch(ctx)
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.fetchErr = err; err != nil {
+		o.failedAt = o.now()
+	} else {
+		o.keys, o.fetchedAt = keys, o.now()
+	}
+	o.fetching = nil
+	close(done)
 }
 
 type jwks struct {
@@ -221,7 +263,7 @@ type jwks struct {
 func (o *OIDC) fetch(ctx context.Context) (map[string]*rsa.PublicKey, error) {
 	client := o.Client
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+		client = http.DefaultClient
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.JWKSURL, nil)
 	if err != nil {

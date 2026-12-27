@@ -282,9 +282,13 @@ func (h *Handlers) Get(w http.ResponseWriter, r *http.Request) error {
 	if u.Status == "open" {
 		parts, err := h.Store.ListParts(ctx, u.S3Key, u.S3UploadID)
 		if err != nil {
-			return err
+			if err := h.stored(ctx, u, err); err != nil {
+				return err
+			}
+			u.PartsReceived = allParts(u.PartsTotal)
+		} else {
+			u.PartsReceived = partNumbers(parts)
 		}
-		u.PartsReceived = partNumbers(parts)
 	}
 	if u.Status == "complete" {
 		u.PartsReceived = allParts(u.PartsTotal)
@@ -373,34 +377,26 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) error {
 		return web.Problem(web.UploadClosed, "The upload is expired or aborted.")
 	}
 	if u.Status == "open" {
-		parts, err := h.Store.ListParts(ctx, u.S3Key, u.S3UploadID)
-		if err != nil {
+		if err := h.assemble(ctx, u); err != nil {
 			return err
 		}
-		received := map[int]bool{}
-		for _, p := range parts {
-			received[p.Number] = true
-		}
-		missing := []int{}
-		for i := 1; i <= u.PartsTotal; i++ {
-			if !received[i] {
-				missing = append(missing, i)
-			}
-		}
-		if len(missing) > 0 {
-			return web.Problem(web.UploadIncomplete, "Some upload parts are missing.").With("missing_parts", missing)
-		}
-		if err := h.Store.Complete(ctx, u.S3Key, u.S3UploadID, parts); err != nil {
-			return err
-		}
+		closed := false
 		err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `UPDATE upload SET status='complete' WHERE id=$1 AND status='open'`, u.ID); err != nil {
+			tag, err := tx.Exec(ctx, `UPDATE upload SET status='complete' WHERE id=$1 AND status='open'`, u.ID)
+			if err != nil {
 				return err
+			}
+			if tag.RowsAffected() == 0 {
+				// Another call was first: it completed or aborted the upload.
+				return tx.QueryRow(ctx, `SELECT status <> 'complete' FROM upload WHERE id=$1`, u.ID).Scan(&closed)
 			}
 			return audit.Write(ctx, tx, audit.Event{Actor: caller.ID, Action: "upload.complete", ObjectType: "upload", ObjectID: u.ID, OrgID: u.OrgID, RunID: u.RunID})
 		})
 		if err != nil {
 			return err
+		}
+		if closed {
+			return web.Problem(web.UploadClosed, "The upload is expired or aborted.")
 		}
 		u.Status = "complete"
 	}
@@ -409,6 +405,49 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	return web.WriteJSON(w, http.StatusOK, u)
+}
+
+// assemble makes the object from the parts. It is also fine if an earlier call
+// did so, and ended before it could write that down.
+func (h *Handlers) assemble(ctx context.Context, u *uploadJSON) error {
+	parts, err := h.Store.ListParts(ctx, u.S3Key, u.S3UploadID)
+	if err != nil {
+		return h.stored(ctx, u, err)
+	}
+	received := map[int]bool{}
+	for _, p := range parts {
+		received[p.Number] = true
+	}
+	missing := []int{}
+	for i := 1; i <= u.PartsTotal; i++ {
+		if !received[i] {
+			missing = append(missing, i)
+		}
+	}
+	if len(missing) > 0 {
+		return web.Problem(web.UploadIncomplete, "Some upload parts are missing.").With("missing_parts", missing)
+	}
+	if err := h.Store.Complete(ctx, u.S3Key, u.S3UploadID, parts); err != nil {
+		return h.stored(ctx, u, err)
+	}
+	return nil
+}
+
+// stored returns nil if cause says that the store has no such multipart upload,
+// because its object is already there. Else it returns cause. The key belongs
+// to this upload only.
+func (h *Handlers) stored(ctx context.Context, u *uploadJSON, cause error) error {
+	if !errors.Is(cause, ErrNotFound) {
+		return cause
+	}
+	size, ok, err := h.Store.ObjectSize(ctx, u.S3Key)
+	if err != nil {
+		return errors.Join(cause, err)
+	}
+	if !ok || size != u.SizeBytes {
+		return cause
+	}
+	return nil
 }
 
 func (h *Handlers) Delete(w http.ResponseWriter, r *http.Request) error {
@@ -421,35 +460,42 @@ func (h *Handlers) Delete(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if u.Status == "aborted" || u.Status == "expired" {
-		w.WriteHeader(http.StatusNoContent)
-		return nil
-	}
-	var used bool
-	if err := h.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM job WHERE upload_id=$1)`, u.ID).Scan(&used); err != nil {
-		return err
-	}
-	if used {
-		return web.Problem(web.UploadUnusable, "A job already uses this upload.")
-	}
-	switch u.Status {
-	case "open":
-		if err := h.Store.Abort(ctx, u.S3Key, u.S3UploadID); err != nil {
+	err = db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
+		// The lock is held until the file is gone. A build locks the row too, so
+		// no Job starts to use the upload meanwhile. What was read before may be old.
+		if err := tx.QueryRow(ctx, `SELECT status FROM upload WHERE id=$1 FOR UPDATE`, u.ID).Scan(&u.Status); err != nil {
 			return err
 		}
-	case "complete":
+		if u.Status == "aborted" || u.Status == "expired" {
+			return nil
+		}
+		var used bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM job WHERE upload_id=$1)`, u.ID).Scan(&used); err != nil {
+			return err
+		}
+		if used {
+			return web.Problem(web.UploadUnusable, "A job already uses this upload.")
+		}
+		switch u.Status {
+		case "open":
+			// Not found: an earlier call completed or aborted it, and ended
+			// before it could write that down. There may be an object then.
+			if err := h.Store.Abort(ctx, u.S3Key, u.S3UploadID); err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		case "complete":
+		default:
+			return web.Problem(web.UploadClosed, "The upload is already closed.")
+		}
 		if err := h.Store.DeleteObject(ctx, u.S3Key); err != nil {
 			return err
 		}
-	default:
-		return web.Problem(web.UploadClosed, "The upload is already closed.")
-	}
-	if err := db.Tx(ctx, h.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE upload SET status='aborted' WHERE id=$1`, u.ID); err != nil {
 			return err
 		}
 		return audit.Write(ctx, tx, audit.Event{Actor: caller.ID, Action: "upload.abort", ObjectType: "upload", ObjectID: u.ID, OrgID: u.OrgID, RunID: u.RunID})
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
