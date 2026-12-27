@@ -896,7 +896,7 @@ func (h *Handlers) Suspend(w http.ResponseWriter, r *http.Request) error {
 }
 
 // Restore is POST /runs/{run}/restore, the undo of suspend (flow 5). The
-// status returns to meta.suspended_from, or later if the dates imply it. A
+// status returns to meta.suspended_from, or to what the dates imply now. A
 // run.rebuild_public Job rebuilds the public copy. Learners get a Notice.
 func (h *Handlers) Restore(w http.ResponseWriter, r *http.Request) error {
 	reason, err := readReason(r)

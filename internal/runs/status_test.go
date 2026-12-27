@@ -54,8 +54,19 @@ func TestRestoreTo(t *testing.T) {
 	if got := RestoreTo("enrolling", d, now); got != "running" {
 		t.Errorf("enrolling with start passed = %s, want running", got)
 	}
-	if got := RestoreTo("running", Dates{StartsAt: at(now.Add(time.Hour))}, now); got != "running" {
-		t.Errorf("never moves back: got %s", got)
+	if got := RestoreTo("running", d, now); got != "running" {
+		t.Errorf("dates not changed = %s, want running", got)
+	}
+	// The dates were moved to later while it was suspended.
+	later := Dates{EnrolOpensAt: at(now.Add(time.Hour)), StartsAt: at(now.Add(48 * time.Hour)), EndsAt: at(now.Add(72 * time.Hour))}
+	for _, kept := range []string{"scheduled", "enrolling", "running", "closed"} {
+		if got := RestoreTo(kept, later, now); got != "scheduled" {
+			t.Errorf("%s with later dates = %s, want scheduled", kept, got)
+		}
+	}
+	d.EndsAt = at(now.Add(time.Hour))
+	if got := RestoreTo("closed", d, now); got != "running" {
+		t.Errorf("closed with a later end = %s, want running", got)
 	}
 	if got := RestoreTo("submitted", d, now); got != "submitted" {
 		t.Errorf("submitted = %s", got)
