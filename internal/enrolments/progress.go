@@ -115,12 +115,13 @@ type revisionForProgress struct {
 // certificate Job, both in tx. The function writes the enrolment.complete
 // AuditEvent itself, so callers must not. A learner may not set the status
 // directly (rbac's enrolment policy). It refuses an Enrolment that is not
-// enrolled, and a suspended Run.
+// enrolled, a learner whose access has ended, and a suspended Run, all with the
+// same error.
 func complete(ctx context.Context, tx pgx.Tx, enrolmentID string) error {
 	_, err := tx.Exec(ctx, `SELECT complete_self($1, nullif($2, '')::inet, nullif($3, ''))`,
 		enrolmentID, web.ClientIP(ctx), web.RequestID(ctx))
 	if msg, _, ok := db.Raised(err); ok && msg == "invalid-transition" {
-		return web.Problem(web.InvalidTransition, "Only an enrolled learner can complete this enrolment, and not while the run is suspended.")
+		return web.Problem(web.InvalidTransition, "Only an enrolled learner can complete this enrolment, and not after their access has ended or while the run is suspended.")
 	}
 	if err != nil {
 		return err
@@ -302,6 +303,9 @@ func (h *Handlers) Complete(w http.ResponseWriter, r *http.Request) error {
 		}
 		// complete_self checks this again under its locks. Here it only gives
 		// the refusal before any progress is written.
+		if e.Status == "removed" {
+			return web.Problem(web.InvalidTransition, "Your access to this run has ended, so you cannot complete this enrolment.")
+		}
 		if e.Status != "enrolled" {
 			return web.Problem(web.InvalidTransition, "Only an enrolled learner can complete this enrolment.")
 		}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -38,10 +39,21 @@ func run(log *slog.Logger) error {
 	defer pool.Close()
 
 	log.Info("working", "interval", cfg.Interval.String())
-	worker.Every(ctx, log, "move due runs", cfg.Interval, time.Minute, func(ctx context.Context) error {
-		_, err := worker.MoveDueRuns(ctx, pool, log)
-		return err
+	// Side by side, so that one that hangs or fails does not hold up the other.
+	var tasks sync.WaitGroup
+	tasks.Go(func() {
+		worker.Every(ctx, log, "move due runs", cfg.Interval, time.Minute, func(ctx context.Context) error {
+			_, err := worker.MoveDueRuns(ctx, pool, log)
+			return err
+		})
 	})
+	tasks.Go(func() {
+		worker.Every(ctx, log, "end lapsed enrolments", cfg.Interval, time.Minute, func(ctx context.Context) error {
+			_, err := worker.EndLapsedEnrolments(ctx, pool, log)
+			return err
+		})
+	})
+	tasks.Wait()
 	log.Info("shutting down")
 	return nil
 }
