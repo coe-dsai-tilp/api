@@ -1,6 +1,7 @@
--- Setup for the Postman folders 6 to 11 (Runs, content, settings, audit,
--- internal API). Run it after the demo seed, and again before each run of
--- the collection: it resets the QA Run to submitted. Development only.
+-- Setup for the Postman folders 6 to 12 (Runs, content, settings, audit,
+-- internal API, uploads and progress). Run it after the demo seed, and again
+-- before each run of the collection: it resets the QA Run to submitted, and
+-- frees the places that folder 12's learners took in b71-001. Development only.
 --
 --   psql -h localhost -U postgres -d commons_dev -f postman/qa-setup.sql
 --
@@ -61,3 +62,11 @@ ON CONFLICT (id) DO UPDATE SET
   access_mode = 'preview', access_audience = 'all',
   starts_at = EXCLUDED.starts_at, ends_at = EXCLUDED.ends_at,
   enrol_opens_at = EXCLUDED.enrol_opens_at, enrol_closes_at = EXCLUDED.enrol_closes_at;
+
+-- Folder 12 enrols a fresh learner (dev:pm_p_<time>) in b71-001, which holds
+-- two learners, and completes the enrolment. Remove those enrolments, so the
+-- folder can run again.
+DELETE FROM progress    WHERE enrolment_id IN (SELECT e.id FROM enrolment e JOIN app_user u ON u.id = e.user_id WHERE u.oidc_subject LIKE 'dev|pm\_p\_%');
+DELETE FROM attempt     WHERE enrolment_id IN (SELECT e.id FROM enrolment e JOIN app_user u ON u.id = e.user_id WHERE u.oidc_subject LIKE 'dev|pm\_p\_%');
+DELETE FROM certificate WHERE enrolment_id IN (SELECT e.id FROM enrolment e JOIN app_user u ON u.id = e.user_id WHERE u.oidc_subject LIKE 'dev|pm\_p\_%');
+DELETE FROM enrolment   WHERE user_id IN (SELECT id FROM app_user WHERE oidc_subject LIKE 'dev|pm\_p\_%');

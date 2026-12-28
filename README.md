@@ -221,8 +221,9 @@ go run ./cmd/migrate up
 DEV_AUTH=1 DATABASE_URL=postgres://postgres@localhost:5432/commons_dev go run ./cmd/api
 ```
 
-The worker moves runs to their next status when their dates come. Without it they keep the old one.
-It needs pgdb's `20261227010000_move_due_runs`. Its login only has to be a member of
+The worker moves runs to their next status when their dates come, and sets the enrolment of a
+learner whose end date has passed to `removed`. Without it both keep the old status.
+It needs pgdb's `20261227010000_move_due_runs` and `20261227130000_lapsed_enrolments`. Its login only has to be a member of
 `commons_worker`, and more than one worker at a time is fine.
 
 ```sh
@@ -243,7 +244,7 @@ first for the QA folders).
 |---|---|
 | `cmd/api` | Server entry point (`main.go`) |
 | `cmd/migrate` | Migration tool |
-| `cmd/worker`, `internal/worker` | Regular work that no request starts: moving runs whose dates have come |
+| `cmd/worker`, `internal/worker` | Regular work that no request starts: moving runs whose dates have come, ending enrolments whose end date has passed |
 | `internal/server` | Route wiring (the endpoint tables above come from here) |
 | `internal/users`, `internal/roles` | Identity, consents, notices, erasure, user admin, roles/grants |
 | `internal/catalogue` | Orgs, courses, runs reads/writes |
