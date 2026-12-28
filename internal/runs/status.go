@@ -65,18 +65,13 @@ func dateMoving(status string) bool {
 	return false
 }
 
-// RestoreTo is where restore takes a suspended Run: back to the kept
-// status; if that was scheduled, enrolling or running and the dates now
-// imply a later one, to that one instead _(assumed)_. submitted, archived
-// and the others return as they were.
+// RestoreTo is where restore takes a suspended Run. If the kept status
+// follows the dates, that is the status they imply now, also an earlier one:
+// they may have changed while it was suspended. submitted, archived and the
+// others return as they were.
 func RestoreTo(kept string, d Dates, t time.Time) string {
-	order := map[string]int{"scheduled": 0, "enrolling": 1, "running": 2, "closed": 3}
-	switch kept {
-	case "scheduled", "enrolling", "running":
-		implied := Implied(d, t)
-		if order[implied] > order[kept] {
-			return implied
-		}
+	if dateMoving(kept) {
+		return Implied(d, t)
 	}
 	return kept
 }

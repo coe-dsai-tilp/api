@@ -208,6 +208,28 @@ func TestRunLifecycle(t *testing.T) {
 		t.Fatal("suspended_from left in meta")
 	}
 
+	// Dates that change while it is suspended count when it is restored, also backward.
+	e.expect(e.do("POST", "/runs/"+run+"/suspend", admin, "application/json", `{"reason": "Moved"}`), 200, "")
+	r = e.do("GET", "/runs/"+run, author, "", "")
+	r = e.do("PATCH", "/runs/"+run, author, mergePatch, fmt.Sprintf(`{"enrol_opens_at": %q, "starts_at": %q}`,
+		ts(7*24*time.Hour), ts(14*24*time.Hour)), "If-Match", r.header.Get("ETag"))
+	e.expect(r, 200, "")
+	if r.body["status"] != "suspended" {
+		t.Fatalf("date change while suspended: %s", r.raw)
+	}
+	r = e.do("POST", "/runs/"+run+"/restore", admin, "application/json", `{"reason": "New dates"}`)
+	e.expect(r, 200, "")
+	if r.body["status"] != "scheduled" {
+		t.Fatalf("restore with later dates: %s", r.raw)
+	}
+	r = e.do("GET", "/runs/"+run, author, "", "")
+	r = e.do("PATCH", "/runs/"+run, author, mergePatch, fmt.Sprintf(`{"enrol_opens_at": %q, "starts_at": %q}`,
+		ts(-24*time.Hour), ts(-time.Hour)), "If-Match", r.header.Get("ETag"))
+	e.expect(r, 200, "")
+	if r.body["status"] != "running" {
+		t.Fatalf("dates back: %s", r.raw)
+	}
+
 	// Close by dates, then archive.
 	e.expect(e.do("POST", "/runs/"+run+"/archive", author, "", ""), 409, "invalid-transition")
 	r = e.do("GET", "/runs/"+run, author, "", "")
