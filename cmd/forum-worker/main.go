@@ -111,10 +111,11 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	// Holders stays nil until Core has a call that lists who holds a permission.
+	core := forum.NewCore(coreURL, serviceToken, coreTimeout)
 	worker := &forumworker.Worker{
 		DB:      &forumworker.PGDB{Pool: pool},
-		Core:    forum.NewCore(coreURL, serviceToken, coreTimeout),
+		Core:    core,
+		Holders: core,
 		Storage: storage,
 		Cfg:     cfg,
 		Log:     log,

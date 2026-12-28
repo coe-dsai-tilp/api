@@ -68,9 +68,9 @@ type Noticer interface {
 	SendNotice(ctx context.Context, idempotencyKey, userID, ref string) (forum.Notice, error)
 }
 
-// HolderLister asks Core who an Audience is. Core has no call for it yet.
+// HolderLister asks Core who holds a permission at a place. *forum.Core satisfies it.
 type HolderLister interface {
-	Holders(ctx context.Context, a Audience) ([]string, error)
+	PermissionHolders(ctx context.Context, permission string, runID, courseID, orgID *string) ([]string, error)
 }
 
 // Config is how much and how often the worker works.
@@ -89,7 +89,7 @@ func DefaultConfig() Config {
 type Worker struct {
 	DB      DB
 	Core    Noticer
-	Holders HolderLister  // nil until Core has the call
+	Holders HolderLister
 	Storage ObjectDeleter // nil if no store is configured
 	Cfg     Config
 	Log     *slog.Logger
@@ -214,10 +214,7 @@ func (w *Worker) handle(ctx context.Context, m Message) (ended bool, err error) 
 	if json.Unmarshal(m.Payload, &a) != nil || a.Permission == "" {
 		return false, fmt.Errorf("%w: neither user_id nor permission", errNoUse)
 	}
-	if w.Holders == nil {
-		return false, errors.New("Core has no call yet that lists who holds " + a.Permission)
-	}
-	holders, err := w.Holders.Holders(ctx, a)
+	holders, err := w.Holders.PermissionHolders(ctx, a.Permission, a.RunID, a.CourseID, a.OrgID)
 	if err != nil {
 		return false, err
 	}

@@ -52,7 +52,7 @@ type CoreClient interface {
 //
 // Core mounts user endpoints under /api/v1 (/users/me, /users/me/permissions,
 // /users/lookup) and internal endpoints at the root (/internal/runs/{run}/scope,
-// /internal/notices).
+// /internal/notices, /internal/permission-holders).
 type Core struct {
 	rootURL      string
 	apiURL       string
@@ -255,6 +255,29 @@ func (c *Core) SendNotice(ctx context.Context, idempotencyKey, userID, ref strin
 		return Notice{}, err
 	}
 	return out, nil
+}
+
+// PermissionHolders lists the active Users who hold this permission on this Run,
+// Course or Org, or on the platform. A nil id is left out.
+func (c *Core) PermissionHolders(ctx context.Context, permission string, runID, courseID, orgID *string) ([]string, error) {
+	q := url.Values{"permission": {permission}}
+	for name, id := range map[string]*string{"run": runID, "course": courseID, "org": orgID} {
+		if id != nil {
+			q.Set(name, *id)
+		}
+	}
+	var out struct {
+		Users []string `json:"users"`
+	}
+	if err := c.get(ctx, c.rootURL+"/internal/permission-holders?"+q.Encode(), c.serviceToken, true, &out); err != nil {
+		return nil, err
+	}
+	for _, id := range out.Users {
+		if !isUUID(id) {
+			return nil, fmt.Errorf("%w: invalid user id", ErrCoreUnavailable)
+		}
+	}
+	return out.Users, nil
 }
 
 func (c *Core) get(ctx context.Context, fullURL, token string, service bool, dst any) error {

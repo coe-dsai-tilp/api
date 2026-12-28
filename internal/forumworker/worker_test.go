@@ -54,6 +54,7 @@ type fakeCore struct {
 	err     error
 	during  func()
 	holders []string
+	asked   []any
 }
 
 func (f *fakeCore) SendNotice(_ context.Context, key, user, ref string) (forum.Notice, error) {
@@ -67,7 +68,10 @@ func (f *fakeCore) SendNotice(_ context.Context, key, user, ref string) (forum.N
 	return forum.Notice{}, nil
 }
 
-func (f *fakeCore) Holders(context.Context, Audience) ([]string, error) { return f.holders, f.err }
+func (f *fakeCore) PermissionHolders(_ context.Context, permission string, runID, courseID, orgID *string) ([]string, error) {
+	f.asked = []any{permission, runID, courseID, orgID}
+	return f.holders, f.err
+}
 
 type fakeStore struct{ deleted []string }
 
@@ -91,7 +95,7 @@ func TestProcess(t *testing.T) {
 	for name, c := range map[string]struct {
 		msg       Message
 		coreErr   error
-		holders   []string // nil: Core has no call
+		holders   []string
 		noStore   bool
 		sent      int
 		deleted   int
@@ -111,16 +115,13 @@ func TestProcess(t *testing.T) {
 		"a file, no store":    {msg: purge, noStore: true, wantErr: true},
 		"a file without name": {msg: Message{ID: "m", Kind: "attachment.purge", Payload: json.RawMessage(`{}`)}, wantErr: true, wantFinal: true},
 		"holders":             {msg: toHolders, holders: []string{"u1", "U2", "U1", "u3"}, fanned: []string{"u1", "u3"}},
-		"no call for holders": {msg: toHolders, wantErr: true},
+		"no holder":           {msg: toHolders, wantErr: true},
 		"no other holder":     {msg: toHolders, holders: []string{"u2"}, wantErr: true},
 		"holders, Core away":  {msg: toHolders, holders: []string{"u1"}, coreErr: forum.ErrCoreUnavailable, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, core, store := &fakeDB{msgs: []Message{c.msg}}, &fakeCore{err: c.coreErr, holders: c.holders}, &fakeStore{}
-			w := &Worker{DB: db, Core: core, Cfg: DefaultConfig(), Log: quiet}
-			if c.holders != nil {
-				w.Holders = core
-			}
+			w := &Worker{DB: db, Core: core, Holders: core, Cfg: DefaultConfig(), Log: quiet}
 			if !c.noStore {
 				w.Storage = store
 			}
@@ -134,6 +135,9 @@ func TestProcess(t *testing.T) {
 				t.Fatalf("sent %v", core.sent)
 			}
 			if c.fanned != nil {
+				if run, _ := core.asked[1].(*string); core.asked[0] != "grievance.handle" || run != nil {
+					t.Fatalf("asked %v", core.asked)
+				}
 				if len(db.done) != 0 {
 					t.Fatalf("ended twice: %v", db.done)
 				}

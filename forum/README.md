@@ -30,6 +30,7 @@ forum/migrations/          Forum database SQL migrations (6 drafts + hardening)
 - **Core internal endpoints (root path, no `/api/v1` prefix):** called with `FORUM_SERVICE_TOKEN`
   - `GET /internal/runs/{run}/scope` — Run/Course/Org hierarchy
   - `POST /internal/notices` — forum Notice creation (requires UUID `Idempotency-Key`, returns `201`)
+  - `GET /internal/permission-holders` — who holds a permission at a place, for the worker
 - **Fail closed:** redirects are refused, responses are size-limited and strictly typed, and any Core outage/timeout/malformed response returns `503 service-unavailable`.
 - **Suspended users:** when Core returns `suspended: true` (or `status: "suspended"/"erasure_pending"`), permission grants are stripped and callers retain grievance-only access (`GET /me/capabilities`, creating/replying to grievances).
 - **Erased users:** `410 user-erased` on API calls; `POST /forum/api/v1/internal/erasures` anonymises the user in `forum_user` to `"Deleted user"` while keeping posts/records per retention rules.
@@ -100,11 +101,11 @@ its `docs/forum/data-model.md`. More than one worker at a time is fine.
   at most 6 hours. After the tenth try it gets `failed_at` and stays for someone to look at, with
   `last_error`. One that never comes to an end, because it crashes the worker, gets it too. A 404
   from Core is tried again, because a wrong `CORE_URL` gives one as well.
-- **Everyone who holds a permission**, such as for a new grievance or report: not sent yet, because
-  Core has no call that lists them. Until then these messages fail with that reason, and after about
-  15 hours get `failed_at`. The rest is built: give the `Worker` a `HolderLister`. To send the old
-  ones then, as the owner:
-  `UPDATE outbox SET failed_at = NULL, attempts = 0, next_attempt_at = now() WHERE failed_at IS NOT NULL AND payload ? 'permission';`
+- **Everyone who holds a permission**, such as for a new grievance or report: the worker asks Core's
+  `GET /internal/permission-holders` who they are, and adds one message for each. If nobody holds it,
+  the message is tried again like one that failed. To send messages with `failed_at` once more, as
+  the owner of the database:
+  `UPDATE outbox SET failed_at = NULL, attempts = 0, next_attempt_at = now() WHERE failed_at IS NOT NULL;`
 - **Clean-up:** `forum_cleanup()` at the start and then hourly (`FORUM_WORKER_CLEANUP_INTERVAL`).
 
 ## Environment variables

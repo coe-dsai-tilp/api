@@ -72,9 +72,9 @@ func TestLive(t *testing.T) {
 
 	id := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
 	ann, officer, other, excluded := id(1), id(2), id(3), id(4)
-	core := &fakeCore{err: forum.ErrCoreUnavailable, holders: []string{officer, other, excluded}}
+	core := &fakeCore{err: forum.ErrCoreUnavailable}
 	store := &fakeStore{}
-	w := &Worker{DB: db, Core: core, Storage: store, Cfg: DefaultConfig(), Log: quiet}
+	w := &Worker{DB: db, Core: core, Holders: core, Storage: store, Cfg: DefaultConfig(), Log: quiet}
 	pass := func(n int) {
 		t.Helper()
 		if got, err := w.ProcessOnce(ctx); got != n || err != nil {
@@ -105,12 +105,12 @@ func TestLive(t *testing.T) {
 	want("Core away", state, "2 rows, 0 sent, 0 failed")
 	want("errors", `SELECT count(last_error)::text FROM outbox`, "2")
 
-	// Then the receipt goes, and the other waits for the call that lists the holders.
+	// Then the receipt goes, and the other waits while nobody handles grievances.
 	core.err = nil
 	due()
 	pass(2)
-	want("no call for holders", state, "2 rows, 1 sent, 0 failed")
-	w.Holders = core
+	want("no holder", state, "2 rows, 1 sent, 0 failed")
+	core.holders = []string{officer, other, excluded}
 	exec(`UPDATE outbox SET payload = payload || jsonb_build_object('excluded_id', $1::text) WHERE user_id IS NULL`, excluded)
 
 	// Two workers have the same message: one set of rows is left.
