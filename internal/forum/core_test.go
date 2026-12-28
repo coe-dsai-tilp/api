@@ -297,3 +297,25 @@ func TestCoreSendNoticeUsesRootInternalPathAndIdempotencyKey(t *testing.T) {
 		t.Fatalf("expected error for invalid idempotency key, got %v", err)
 	}
 }
+
+func TestCorePermissionHolders(t *testing.T) {
+	answer := `{"users": ["` + testUserB + `"]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/permission-holders" || r.Header.Get("Authorization") != "Bearer forum-secret" ||
+			r.URL.RawQuery != "org="+testOrgID+"&permission=grievance.handle" {
+			t.Errorf("request: %s", r.URL)
+		}
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer srv.Close()
+	c := NewCore(srv.URL, "forum-secret", time.Second)
+	org := testOrgID
+	got, err := c.PermissionHolders(context.Background(), "grievance.handle", nil, nil, &org)
+	if err != nil || len(got) != 1 || got[0] != testUserB {
+		t.Fatalf("holders = %v, %v", got, err)
+	}
+	answer = `{"users": ["x"]}`
+	if _, err := c.PermissionHolders(context.Background(), "grievance.handle", nil, nil, &org); !errors.Is(err, ErrCoreUnavailable) {
+		t.Fatalf("a bad id: %v", err)
+	}
+}

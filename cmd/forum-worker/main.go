@@ -1,6 +1,6 @@
 // Command forum-worker runs the forum background worker under the forum_worker
-// database role: outbox Notice delivery, attachment object purges, and hourly
-// retention cleanup via forum_cleanup_expired().
+// database role, on the forum database of pgdb: Notices to Core, deleting purged
+// files, and the hourly clean-up.
 package main
 
 import (
@@ -62,13 +62,6 @@ func run(log *slog.Logger) error {
 		}
 		cfg.BatchSize = n
 	}
-	if raw := os.Getenv("FORUM_WORKER_MAX_ATTEMPTS"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
-			return errors.New("FORUM_WORKER_MAX_ATTEMPTS must be a positive integer")
-		}
-		cfg.MaxAttempts = n
-	}
 
 	coreTimeout := 5 * time.Second
 	if raw := os.Getenv("CORE_TIMEOUT"); raw != "" {
@@ -118,9 +111,11 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
+	core := forum.NewCore(coreURL, serviceToken, coreTimeout)
 	worker := &forumworker.Worker{
 		DB:      &forumworker.PGDB{Pool: pool},
-		Core:    forum.NewCore(coreURL, serviceToken, coreTimeout),
+		Core:    core,
+		Holders: core,
 		Storage: storage,
 		Cfg:     cfg,
 		Log:     log,
