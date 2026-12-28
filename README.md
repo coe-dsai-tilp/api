@@ -9,7 +9,7 @@ This branch is the merged result of the former `sahil`, `ekam`, and
 conflicts). `develop` and `sahil`/`feature`/`ekam` remote branches were deleted after the
 merge; `master` is a separate history and is not included here.
 
-**Totals:** 85 API endpoints (81 under `/api/v1` + 4 internal service endpoints), plus
+**Totals:** 86 API endpoints (81 under `/api/v1` + 5 internal service endpoints), plus
 `GET /healthz`. By method: 44 GET, 33 POST, 4 PATCH, 4 PUT, 1 DELETE.
 
 ## Conventions
@@ -160,7 +160,7 @@ Reading is decided by the flow-3 decision table in `internal/access`
 | 79 | POST | `/api/v1/audit-events/search` | Onboarded | Search audit events (`SearchAudit`) |
 | 80 | GET | `/api/v1/audit-events` | Onboarded | List audit events (`ListAudit`) |
 
-## Internal API — 5 endpoints
+## Internal API — 6 endpoints
 
 | # | Method | Endpoint | Access | Purpose |
 |---|---|---|---|---|
@@ -169,6 +169,12 @@ Reading is decided by the flow-3 decision table in `internal/access`
 | 83 | POST | `/internal/notices` | Service token `forum` | Create a notice (`Notice`) |
 | 84 | GET | `/internal/gated-auth` | Service token `content` | Content-host auth subrequest (`GatedAuth`) |
 | 85 | GET | `/internal/runs/settings` | Service token `search` | Access settings of several runs, for the search indexer (`RunSettings`) |
+| 86 | GET | `/internal/permission-holders` | Service token `forum` | Who holds a permission at a place, so that the forum can tell them (`PermissionHolders`) |
+
+`GET /internal/permission-holders?permission=&run=&course=&org=` returns `{"users": [ids]}`: the active
+users who hold the permission on that run, course or org, or on the platform. Each id may be left out,
+and is not looked up. Only `report.handle`, `run.write` and `grievance.handle` may be asked for. It
+needs pgdb's `20261228150000_forum_permission_holders`.
 
 `GET /internal/runs/settings` returns `{"checked_at", "runs": [...]}` with `run_id`, `course_id`,
 `org_id`, `status`, `access_mode`, `access_audience`, `starts_at` and `current_rev` of each run, in

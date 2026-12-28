@@ -194,6 +194,7 @@ func New(d Deps) http.Handler {
 	internal("GET /internal/runs/{run}/scope", []string{service.Forum}, in.RunScope)
 	internal("GET /internal/runs/settings", []string{service.Search}, in.RunSettings)
 	internal("POST /internal/notices", []string{service.Forum}, in.Notice)
+	internal("GET /internal/permission-holders", []string{service.Forum}, in.PermissionHolders)
 	internal("GET /internal/gated-auth", []string{service.Content}, in.GatedAuth)
 
 	mux.Handle("/", web.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
