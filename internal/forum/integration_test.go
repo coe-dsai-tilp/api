@@ -20,7 +20,6 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/forum"
 	"github.com/coe-dsai-tilp/api/internal/forummigrate"
-	"github.com/coe-dsai-tilp/api/internal/forumworker"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
@@ -46,7 +45,8 @@ func (m *memAttachStore) DeleteObject(_ context.Context, key string) error {
 
 // TestForumEndToEndLive exercises the real PostgreSQL 18 schema (roles, RLS,
 // triggers, PGStore, PGIdempotencyStore, ErasurePool) together with the HTTP
-// server, Core HTTP client, and forumworker outbox/cleanup/purge pipeline.
+// server, Core HTTP client and retention cleanup. The worker has its own live test,
+// on the database of pgdb (internal/forumworker).
 // Runs when FORUM_E2E_DATABASE_URL is set.
 func TestForumEndToEndLive(t *testing.T) {
 	dsn := os.Getenv("FORUM_E2E_DATABASE_URL")
@@ -383,7 +383,7 @@ func TestForumEndToEndLive(t *testing.T) {
 	// Silence unused variable warning.
 	_ = discETag
 
-	// F7: Core outage fails closed (503), worker retries and delivers when Core recovers.
+	// F7: Core outage fails closed (503).
 	mu.Lock()
 	coreDown = true
 	mu.Unlock()
@@ -391,38 +391,9 @@ func TestForumEndToEndLive(t *testing.T) {
 		t.Fatalf("F7 Core outage expected 503, got %d", r.Code)
 	}
 
-	worker := &forumworker.Worker{
-		DB:      &forumworker.PGDB{Pool: workerPool},
-		Core:    coreClient,
-		Storage: attachStore,
-		Cfg:     forumworker.Config{BatchSize: 50, MaxAttempts: 5, LockLease: time.Minute, BaseBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond},
-	}
-	if _, err := worker.ProcessOnce(ctx); err != nil {
-		t.Fatalf("F7 worker outage pass: %v", err)
-	}
-	// Make rows immediately eligible and restore Core.
-	if _, err := workerPool.Exec(ctx, `UPDATE outbox SET next_attempt_at = now() WHERE sent_at IS NULL`); err != nil {
-		t.Fatalf("F7 reset backoff: %v", err)
-	}
 	mu.Lock()
 	coreDown = false
 	mu.Unlock()
-	if _, err := worker.ProcessOnce(ctx); err != nil {
-		t.Fatalf("F7 worker recovery pass: %v", err)
-	}
-	var pending int
-	if err := workerPool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE sent_at IS NULL`).Scan(&pending); err != nil {
-		t.Fatalf("F7 count pending: %v", err)
-	}
-	if pending != 0 {
-		t.Fatalf("F7 expected all outbox rows sent after recovery, %d pending", pending)
-	}
-	mu.Lock()
-	sentCount := len(notices)
-	mu.Unlock()
-	if sentCount == 0 {
-		t.Fatal("F7 expected worker to deliver Notices to Core")
-	}
 
 	// Verify retention cleanup respects live post_report FK references, then
 	// deletes both report and target thread and purges attachments once both expire.
@@ -436,7 +407,11 @@ func TestForumEndToEndLive(t *testing.T) {
 		t.Fatalf("age discussion: %v", err)
 	}
 	// While rptID is still retained, cleanup succeeds without FK error and keeps discID.
-	deletedThreads, err := (&forumworker.PGDB{Pool: workerPool}).CleanupExpired(ctx)
+	cleanup := func() (n int, err error) {
+		err = workerPool.QueryRow(ctx, `SELECT forum_cleanup_expired()`).Scan(&n)
+		return n, err
+	}
+	deletedThreads, err := cleanup()
 	if err != nil || deletedThreads != 0 {
 		t.Fatalf("cleanup while report active expected n=0 err=nil, got n=%d err=%v", deletedThreads, err)
 	}
@@ -444,17 +419,12 @@ func TestForumEndToEndLive(t *testing.T) {
 	if _, err := ownerConn.Exec(ctx, `UPDATE thread SET closed_at = now() - interval '2 days' WHERE id = $1::uuid`, rptID); err != nil {
 		t.Fatalf("age report: %v", err)
 	}
-	deletedThreads, err = (&forumworker.PGDB{Pool: workerPool}).CleanupExpired(ctx)
+	deletedThreads, err = cleanup()
 	if err != nil || deletedThreads != 2 {
 		t.Fatalf("cleanup expired failed: expected n=2 err=nil, got n=%d err=%v", deletedThreads, err)
 	}
-	if _, err := worker.ProcessOnce(ctx); err != nil {
-		t.Fatalf("worker purge pass: %v", err)
-	}
-	attachStore.mu.Lock()
-	purged := append([]string(nil), attachStore.deleted...)
-	attachStore.mu.Unlock()
-	if len(purged) != 1 || !strings.Contains(purged[0], attID) {
-		t.Fatalf("expected attachment.purge for %s, got %v", attID, purged)
+	var purged string
+	if err := workerPool.QueryRow(ctx, `SELECT string_agg(payload->>'storage_key', ' ') FROM outbox WHERE kind = 'attachment.purge'`).Scan(&purged); err != nil || !strings.Contains(purged, attID) {
+		t.Fatalf("expected attachment.purge for %s, got %q, %v", attID, purged, err)
 	}
 }

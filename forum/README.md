@@ -5,9 +5,9 @@ own PostgreSQL database, authentication boundary, migration runner, background
 worker, and HTTP process. It never reads or writes Core's database.
 
 > **Status note:** Person B's HTTP API, auth, and Core integration are complete.
-> Person A's deliverables (migrations hardening, `cmd/forum-migrate`, and
-> `cmd/forum-worker`) are included **tentatively for testing and review** by
-> `@Abhi2939` before production sign-off.
+> The forum database is in `pgdb`, under `src/forum`. `cmd/forum-worker` works on that
+> one. The HTTP API and `forum/migrations/` here still have the earlier draft, so the
+> two cannot run on the same database until the API is adapted.
 
 ## Layout
 
@@ -17,7 +17,7 @@ cmd/forum-migrate/         Forum-only migration runner (refuses Core/search dirs
 cmd/forum-worker/          Outbox Notice, attachment-purge, and cleanup worker
 internal/forum/            Handlers, Core client, PGStore, idempotency, attachments, tests
 internal/forummigrate/     dbmate-compatible forum migration runner & live RLS tests
-internal/forumworker/      Outbox claiming, retry/backoff, recipient & purge logic
+internal/forumworker/      Sends the outbox of pgdb's forum database, and cleans up
 forum/migrations/          Forum database SQL migrations (6 drafts + hardening)
 ```
 
@@ -87,16 +87,25 @@ Migrations in `forum/migrations/` (applied in version order with SHA-256 checksu
    - Adds outbox retry/claim columns (`attempts`, `next_attempt_at`, `locked_at`, `last_error`, `idempotency_key` + `outbox_claim_idx`).
    - Adds durable `forum_idempotency_key` table with RLS policies (enable via `FORUM_DB_IDEMPOTENCY=1`).
 
-## Worker & outbox contract
+## Worker
 
-- **Outbox event kinds:**
-  - `thread.created`: `{"ref", "type"}` → notifies assignee if set.
-  - `thread.status`: `{"ref", "from", "to"}` → notifies author, participants, assignee.
-  - `thread.assigned`: `{"ref", "to"}` → notifies new assignee.
-  - `thread.reply`: `{"reply_id", "by"}` → notifies author, participants, assignee (excluding `by`). Internal replies never insert outbox rows.
-  - `attachment.purge`: `{"storage_key"}` → deletes object from the attachment store.
-- **Claim & retry:** claims use `FOR UPDATE SKIP LOCKED` with a 2-minute lease. Core Notice calls use a deterministic UUID `Idempotency-Key` derived per `(outbox.idempotency_key, recipient_id)`. Failures increment `attempts` with bounded exponential backoff (`5s` base, `15m` max, `8` max attempts); exhausted rows stay `sent_at IS NULL` with `last_error` logged.
-- **Cleanup:** `forum_cleanup_expired()` runs hourly (`FORUM_WORKER_CLEANUP_INTERVAL`), queuing `attachment.purge` before deleting expired closed threads and removing sent outbox rows older than 30 days.
+`cmd/forum-worker` works on the forum database of `pgdb`. The contract is "For the worker" in
+its `docs/forum/data-model.md`. More than one worker at a time is fine.
+
+- **Notices:** `forum_outbox_take()` gives messages that are due, one for each person. The worker
+  sends `ref` to Core's `POST /internal/notices`, with the `id` of the message as the
+  `Idempotency-Key`, so a repeat makes no second Notice.
+- **Files:** `attachment.purge` deletes `storage_key` from the attachment store.
+- **Retries:** the database decides. A message that failed comes back after 1, 2, 4, ... minutes,
+  at most 6 hours. After the tenth try it gets `failed_at` and stays for someone to look at, with
+  `last_error`. One that never comes to an end, because it crashes the worker, gets it too. A 404
+  from Core is tried again, because a wrong `CORE_URL` gives one as well.
+- **Everyone who holds a permission**, such as for a new grievance or report: not sent yet, because
+  Core has no call that lists them. Until then these messages fail with that reason, and after about
+  15 hours get `failed_at`. The rest is built: give the `Worker` a `HolderLister`. To send the old
+  ones then, as the owner:
+  `UPDATE outbox SET failed_at = NULL, attempts = 0, next_attempt_at = now() WHERE failed_at IS NOT NULL AND payload ? 'permission';`
+- **Clean-up:** `forum_cleanup()` at the start and then hourly (`FORUM_WORKER_CLEANUP_INTERVAL`).
 
 ## Environment variables
 
@@ -122,9 +131,8 @@ Migrations in `forum/migrations/` (applied in version order with SHA-256 checksu
 | `FORUM_S3_REGION` | api, worker | `us-east-1` | SigV4 region |
 | `FORUM_ATTACHMENT_MAX_BYTES` | api | `10485760` (10 MiB) | Max attachment size |
 | `FORUM_WORKER_POLL_INTERVAL` | worker | `5s` | Outbox poll interval |
-| `FORUM_WORKER_CLEANUP_INTERVAL` | worker | `1h` | `forum_cleanup_expired()` interval |
+| `FORUM_WORKER_CLEANUP_INTERVAL` | worker | `1h` | `forum_cleanup()` interval |
 | `FORUM_WORKER_BATCH_SIZE` | worker | `20` | Max outbox rows claimed per pass |
-| `FORUM_WORKER_MAX_ATTEMPTS` | worker | `8` | Retry cap before dead-lettering |
 
 ## Run & test
 
@@ -146,7 +154,8 @@ $env:FORUM_CALLBACK_TOKEN="dev-forum-callback-token"
 $env:DEV_AUTH="1"
 go run ./cmd/forum
 
-# 3. Run the background worker (in another terminal)
+# 3. Run the background worker (in another terminal), on a database with pgdb's migrations:
+#    $env:FORUM_MIGRATIONS_DIR="../pgdb/src/forum/migrations"; go run ./cmd/forum-migrate up
 $env:FORUM_WORKER_DATABASE_URL="postgres://forum_worker_login:pass@localhost:5432/forum?sslmode=disable"
 go run ./cmd/forum-worker
 
@@ -157,6 +166,10 @@ go test -v ./internal/forum/... ./internal/forummigrate/... ./internal/forumwork
 $env:FORUM_TEST_DATABASE_URL="postgres://owner:pass@localhost:5432/forum_rls_test?sslmode=disable"
 $env:FORUM_E2E_DATABASE_URL="postgres://owner:pass@localhost:5432/forum_e2e_test?sslmode=disable"
 go test -v -count=1 ./internal/forummigrate/... ./internal/forum/...
+
+# 6. Live test of the worker, on an empty database and the migrations in ../pgdb
+$env:FORUM_WORKER_TEST_DATABASE_URL="postgres://owner:pass@localhost:5432/forum_worker_test?sslmode=disable"
+go test -v -count=1 ./internal/forumworker/...
 ```
 
 ## Open assumptions before production
