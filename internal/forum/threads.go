@@ -2,6 +2,7 @@ package forum
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -11,12 +12,14 @@ import (
 )
 
 type createThreadRequest struct {
-	Type     string `json:"type"`
-	Run      string `json:"run"`
-	Title    string `json:"title"`
-	Body     string `json:"body"`
-	Audience string `json:"audience"`
-	Subject  *struct {
+	Type         string   `json:"type"`
+	Run          string   `json:"run"`
+	Title        string   `json:"title"`
+	Body         string   `json:"body"`
+	Reason       string   `json:"reason"`
+	InfractionID string   `json:"infraction_id"`
+	Audience     []string `json:"audience"`
+	Subject      *struct {
 		Type string `json:"type"`
 		Ref  string `json:"ref"`
 	} `json:"subject"`
@@ -30,8 +33,8 @@ var (
 	validSubjectTypes = map[string]bool{
 		"run": true, "item": true, "course": true, "user": true, "enrolment": true,
 	}
-	validAudiences = map[string]bool{
-		"authors": true, "moderators": true, "admins": true,
+	validReasons = map[string]bool{
+		"abuse": true, "copyright": true, "privacy": true, "other": true,
 	}
 	typeStatuses = map[string]map[string]bool{
 		"discussion":     {"open": true, "locked": true, "hidden": true, "removed": true},
@@ -51,7 +54,8 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 	req.Run = strings.TrimSpace(req.Run)
 	req.Title = strings.TrimSpace(req.Title)
 	req.Body = strings.TrimSpace(req.Body)
-	req.Audience = strings.TrimSpace(req.Audience)
+	req.Reason = strings.TrimSpace(req.Reason)
+	req.InfractionID = strings.ToLower(strings.TrimSpace(req.InfractionID))
 
 	var errs []web.FieldError
 	if _, ok := typeStatuses[req.Type]; !ok {
@@ -66,11 +70,47 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 	if (req.Type == "discussion" || req.Type == "post_report" || req.Type == "content_report") && req.Run == "" {
 		errs = append(errs, web.FieldError{Pointer: "/run", Message: "A run is required for this thread type."})
 	}
-	if req.Type == "staff_note" {
-		if !validAudiences[req.Audience] {
-			errs = append(errs, web.FieldError{Pointer: "/audience", Message: "Audience must be authors, moderators, or admins."})
+
+	var reasonPtr *string
+	if req.Type == "post_report" {
+		if !validReasons[req.Reason] {
+			errs = append(errs, web.FieldError{Pointer: "/reason", Message: "Reason must be abuse, copyright, privacy, or other."})
+		} else {
+			reasonPtr = &req.Reason
 		}
-	} else if req.Audience != "" {
+	} else if req.Reason != "" {
+		errs = append(errs, web.FieldError{Pointer: "/reason", Message: "Reason is only allowed for post reports."})
+	}
+
+	var infractionPtr *string
+	if req.InfractionID != "" {
+		if req.Type != "grievance" {
+			errs = append(errs, web.FieldError{Pointer: "/infraction_id", Message: "Only grievances can appeal an infraction."})
+		} else if !isUUID(req.InfractionID) {
+			errs = append(errs, web.FieldError{Pointer: "/infraction_id", Message: "Infraction id must be a UUID."})
+		} else {
+			infractionPtr = &req.InfractionID
+		}
+	}
+
+	cleanAudience := []string{}
+	if req.Type == "staff_note" {
+		seen := map[string]bool{}
+		for _, raw := range req.Audience {
+			id := strings.ToLower(strings.TrimSpace(raw))
+			if !isUUID(id) {
+				errs = append(errs, web.FieldError{Pointer: "/audience", Message: "Every audience member must be a valid UUID."})
+				break
+			}
+			if !seen[id] {
+				seen[id] = true
+				cleanAudience = append(cleanAudience, id)
+			}
+		}
+		if len(cleanAudience) < 1 || len(cleanAudience) > 50 {
+			errs = append(errs, web.FieldError{Pointer: "/audience", Message: "Audience must contain 1 to 50 user UUIDs."})
+		}
+	} else if len(req.Audience) > 0 {
 		errs = append(errs, web.FieldError{Pointer: "/audience", Message: "Audience is only allowed for staff notes."})
 	}
 
@@ -83,6 +123,19 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 		}
 		if n := utf8.RuneCountInString(sr); n < 1 || n > 100 {
 			errs = append(errs, web.FieldError{Pointer: "/subject/ref", Message: "Subject ref must have 1 to 100 characters."})
+		}
+		if st == "user" && !isUUID(sr) {
+			errs = append(errs, web.FieldError{Pointer: "/subject/ref", Message: "User subject ref must be a UUID."})
+		}
+		if req.Type == "staff_note" && st == "user" {
+			srLower := strings.ToLower(sr)
+			for _, id := range cleanAudience {
+				if id == srLower {
+					errs = append(errs, web.FieldError{Pointer: "/audience", Message: "The person a note is about cannot be picked as a reader."})
+					break
+				}
+			}
+			sr = srLower
 		}
 		subjectType, subjectRef = &st, &sr
 	}
@@ -128,11 +181,6 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 		runID, courseID, orgID = &scope.Run.ID, &scope.Course.ID, &scope.Org.ID
 	}
 
-	var audience *string
-	if req.Audience != "" {
-		audience = &req.Audience
-	}
-
 	switch req.Type {
 	case "discussion":
 		if !allowed(state.Grants, "post.create", scope) {
@@ -149,8 +197,8 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 	case "grievance":
 		// Any authenticated user (including suspended) may file a grievance.
 	case "staff_note":
-		if !allowed(state.Grants, "note.write", scope) || !isHandler(state.Grants, "staff_note", audience, scope) {
-			return web.Problem(web.Forbidden, "You may not create a staff note with this audience.")
+		if !allowed(state.Grants, "note.create", scope) {
+			return web.Problem(web.Forbidden, "You may not create a staff note at this scope.")
 		}
 	}
 
@@ -164,9 +212,11 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 		OrgID:          orgID,
 		SubjectType:    subjectType,
 		SubjectRef:     subjectRef,
+		Reason:         reasonPtr,
 		TargetThreadID: targetThread,
 		TargetReplyID:  targetReply,
-		Audience:       audience,
+		InfractionID:   infractionPtr,
+		Audience:       cleanAudience,
 		AuthorID:       state.Caller.ID,
 		Title:          req.Title,
 		Body:           req.Body,
@@ -175,11 +225,49 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 		return err
 	}
 	out.AuthorName = state.Caller.DisplayName
+	if out.Type == "post_report" {
+		if rp, rerr := tx.GetReportedPost(r.Context(), out.ID); rerr == nil {
+			out.ReportedPost = rp
+		}
+	}
+	view := out.view()
+	if out.Type == "staff_note" && scope != nil {
+		view.Warnings = s.audienceWarnings(r.Context(), cleanAudience, scope)
+	}
 
 	w.Header().Set("Location", "/forum/api/v1/threads/"+out.ID)
 	w.Header().Set("ETag", web.ETag(out.ID, out.UpdatedAt))
 	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusCreated, out.view())
+	return web.WriteJSON(w, http.StatusCreated, view)
+}
+
+func (s *Server) audienceWarnings(ctx context.Context, audience []string, scope *RunScope) []string {
+	if scope == nil || len(audience) == 0 {
+		return nil
+	}
+	hl, ok := s.Core.(interface {
+		PermissionHolders(ctx context.Context, permission string, runID, courseID, orgID *string) ([]string, error)
+	})
+	if !ok {
+		return nil
+	}
+	active := map[string]bool{}
+	for _, perm := range staffPermissions {
+		holders, err := hl.PermissionHolders(ctx, perm, &scope.Run.ID, &scope.Course.ID, &scope.Org.ID)
+		if err != nil {
+			return nil
+		}
+		for _, id := range holders {
+			active[strings.ToLower(id)] = true
+		}
+	}
+	var warnings []string
+	for _, id := range audience {
+		if !active[id] {
+			warnings = append(warnings, fmt.Sprintf("user %s holds no staff permission at this run and will not be able to read this note", id))
+		}
+	}
+	return warnings
 }
 
 func scopeFor(runID, courseID, orgID *string) *RunScope {
@@ -200,6 +288,11 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request, tx Tx) error 
 	if err != nil {
 		return err
 	}
+	if out.Type == "post_report" {
+		if rp, rerr := tx.GetReportedPost(r.Context(), out.ID); rerr == nil {
+			out.ReportedPost = rp
+		}
+	}
 	s.hydrateThreadNames(r.Context(), tx, &out)
 	w.Header().Set("ETag", web.ETag(out.ID, out.UpdatedAt))
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -212,23 +305,29 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, tx Tx) erro
 	run := strings.TrimSpace(q.Get("run"))
 	status := strings.TrimSpace(q.Get("status"))
 	query := strings.TrimSpace(q.Get("q"))
+	mine := q.Get("mine") == "1" || strings.EqualFold(q.Get("mine"), "true")
+	assignedToMe := q.Get("assigned_to_me") == "1" || strings.EqualFold(q.Get("assigned_to_me"), "true")
+	overdue := q.Get("overdue") == "1" || strings.EqualFold(q.Get("overdue"), "true")
 	state := callerState(r.Context())
-	bind := "GET /forum/api/v1/threads:" + state.Caller.ID + ":" + typ + ":" + run + ":" + status + ":" + query
+	bind := fmt.Sprintf("GET /forum/api/v1/threads:%s:%s:%s:%s:%s:%t:%t:%t", state.Caller.ID, typ, run, status, query, mine, assignedToMe, overdue)
 	pg, err := s.pager().Parse(r, bind, web.HardCeiling)
 	if err != nil {
 		return err
 	}
-	return s.queryThreads(w, r, tx, pg, typ, run, status, query)
+	return s.queryThreads(w, r, tx, pg, typ, run, status, query, mine, assignedToMe, overdue)
 }
 
 func (s *Server) searchThreads(w http.ResponseWriter, r *http.Request, tx Tx) error {
 	var body struct {
-		Type   string  `json:"type"`
-		Run    string  `json:"run"`
-		Status string  `json:"status"`
-		Query  string  `json:"q"`
-		Limit  *int    `json:"limit"`
-		Cursor *string `json:"cursor"`
+		Type         string  `json:"type"`
+		Run          string  `json:"run"`
+		Status       string  `json:"status"`
+		Query        string  `json:"q"`
+		Mine         bool    `json:"mine"`
+		AssignedToMe bool    `json:"assigned_to_me"`
+		Overdue      bool    `json:"overdue"`
+		Limit        *int    `json:"limit"`
+		Cursor       *string `json:"cursor"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
@@ -238,32 +337,44 @@ func (s *Server) searchThreads(w http.ResponseWriter, r *http.Request, tx Tx) er
 	status := strings.TrimSpace(body.Status)
 	query := strings.TrimSpace(body.Query)
 	state := callerState(r.Context())
-	bind := "POST /forum/api/v1/threads/search:" + state.Caller.ID + ":" + typ + ":" + run + ":" + status + ":" + query
+	bind := fmt.Sprintf("POST /forum/api/v1/threads/search:%s:%s:%s:%s:%s:%t:%t:%t", state.Caller.ID, typ, run, status, query, body.Mine, body.AssignedToMe, body.Overdue)
 	pg, err := s.pager().ParseBody(body.Limit, body.Cursor, bind, web.HardCeiling)
 	if err != nil {
 		return err
 	}
-	return s.queryThreads(w, r, tx, pg, typ, run, status, query)
+	return s.queryThreads(w, r, tx, pg, typ, run, status, query, body.Mine, body.AssignedToMe, body.Overdue)
 }
 
-func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg web.Page, typ, run, status, query string) error {
+func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg web.Page, typ, run, status, query string, mine, assignedToMe, overdue bool) error {
 	if typ != "" {
 		if _, ok := typeStatuses[typ]; !ok {
 			return web.InvalidField("?type", "Unknown thread type.")
 		}
 	}
 	if run != "" && !isUUID(run) {
-		return web.InvalidField("?run", "Run id must be a UUID.")
+		found, err := s.Core.RunScope(r.Context(), run, web.RequestID(r.Context()))
+		if err != nil {
+			return coreProblem(err)
+		}
+		run = found.Run.ID
 	}
 	if utf8.RuneCountInString(query) > 200 {
 		return web.InvalidField("?q", "Search text must be at most 200 characters.")
 	}
+	state := callerState(r.Context())
+	narrow, visibleRuns := narrowRunsForCaller(state.Grants)
 	f := ThreadFilter{
-		Type:   typ,
-		RunID:  run,
-		Status: status,
-		Query:  query,
-		Limit:  pg.Limit + 1,
+		Type:          typ,
+		RunID:         run,
+		Status:        status,
+		Query:         query,
+		Mine:          mine,
+		AssignedToMe:  assignedToMe,
+		Overdue:       overdue,
+		CallerID:      state.Caller.ID,
+		NarrowRuns:    narrow,
+		VisibleRunIDs: visibleRuns,
+		Limit:         pg.Limit + 1,
 	}
 	if len(pg.After) == 2 {
 		t, err := time.Parse(time.RFC3339Nano, pg.After[0])
@@ -330,6 +441,10 @@ func (s *Server) patchThread(w http.ResponseWriter, r *http.Request, tx Tx) erro
 		return web.Invalid(errs...)
 	}
 
+	state := callerState(r.Context())
+	if state.Caller.Suspended {
+		return web.Problem(web.UserSuspended, "Suspended users may not edit threads.")
+	}
 	cur, err := tx.GetThread(r.Context(), ident)
 	if err != nil {
 		return err
@@ -337,9 +452,8 @@ func (s *Server) patchThread(w http.ResponseWriter, r *http.Request, tx Tx) erro
 	if err := web.CheckIfMatch(r, web.ETag(cur.ID, cur.UpdatedAt)); err != nil {
 		return err
 	}
-	state := callerState(r.Context())
-	if cur.Type != "discussion" || cur.Status != "open" || cur.AuthorID != state.Caller.ID {
-		return web.Problem(web.Forbidden, "Only the author may edit an open discussion.")
+	if (cur.Type != "discussion" && cur.Type != "staff_note") || cur.Status != "open" || cur.AuthorID != state.Caller.ID {
+		return web.Problem(web.Forbidden, "Only the author may edit an open discussion or staff note.")
 	}
 	updated, err := tx.UpdateThread(r.Context(), cur.ID, patch.Title, patch.Body)
 	if err != nil {
@@ -383,26 +497,37 @@ func (s *Server) setThreadStatus(w http.ResponseWriter, r *http.Request, tx Tx) 
 	if err := web.CheckIfMatch(r, web.ETag(cur.ID, cur.UpdatedAt)); err != nil {
 		return err
 	}
+	state := callerState(r.Context())
+	if state.Caller.Suspended {
+		canWithdrawGrievance := cur.Type == "grievance" &&
+			body.Status == "withdrawn" &&
+			cur.AuthorID == state.Caller.ID &&
+			(cur.Status == "open" || cur.Status == "in_progress")
+		if !canWithdrawGrievance {
+			return web.Problem(web.UserSuspended, "Suspended users may only withdraw their own grievances.")
+		}
+	}
 	if !typeStatuses[cur.Type][body.Status] {
 		return web.InvalidField("/status", "Status is not allowed for this thread type.")
 	}
 	if cur.Status == "removed" && body.Status != "removed" {
 		return web.Problem(web.InvalidTransition, "A removed thread stays removed.")
 	}
-	if (body.Status == "resolved" || body.Status == "dismissed") && body.Resolution == nil && cur.Resolution == nil {
-		return web.InvalidField("/resolution", "A resolution is required when marking a thread resolved or dismissed.")
+	if body.Status == "resolved" || body.Status == "dismissed" {
+		if body.Resolution == nil {
+			return web.InvalidField("/resolution", "A resolution is required when marking a thread resolved or dismissed.")
+		}
+	} else {
+		body.Resolution = nil
 	}
 
-	state := callerState(r.Context())
-	handler := isHandler(state.Grants, cur.Type, cur.Audience, scopeFor(cur.RunID, cur.CourseID, cur.OrgID))
-	if !handler {
-		canWithdraw := cur.AuthorID == state.Caller.ID &&
-			body.Status == "withdrawn" &&
-			cur.Type != "discussion" && cur.Type != "staff_note" &&
-			(cur.Status == "open" || cur.Status == "in_progress")
-		if !canWithdraw {
-			return web.Problem(web.Forbidden, "Only a handler may change the thread status.")
+	handler := isThreadHandler(state.Grants, state.Caller.ID, cur)
+	if body.Status == "withdrawn" {
+		if cur.AuthorID != state.Caller.ID || cur.Type == "discussion" || cur.Type == "staff_note" || (cur.Status != "open" && cur.Status != "in_progress") {
+			return web.Problem(web.Forbidden, "Only the author may withdraw an open report or grievance.")
 		}
+	} else if !handler {
+		return web.Problem(web.Forbidden, "Only a handler may change the thread status.")
 	}
 
 	updated, err := tx.SetThreadStatus(r.Context(), cur.ID, body.Status, body.Resolution)
@@ -427,7 +552,7 @@ func (s *Server) assignThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 		return err
 	}
 	if body.Assignee != nil {
-		a := strings.TrimSpace(*body.Assignee)
+		a := strings.ToLower(strings.TrimSpace(*body.Assignee))
 		if a == "" {
 			body.Assignee = nil
 		} else if !isUUID(a) {
@@ -437,6 +562,10 @@ func (s *Server) assignThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 		}
 	}
 
+	state := callerState(r.Context())
+	if state.Caller.Suspended {
+		return web.Problem(web.UserSuspended, "Suspended users may not assign threads.")
+	}
 	cur, err := tx.GetThread(r.Context(), ident)
 	if err != nil {
 		return err
@@ -444,9 +573,19 @@ func (s *Server) assignThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 	if err := web.CheckIfMatch(r, web.ETag(cur.ID, cur.UpdatedAt)); err != nil {
 		return err
 	}
-	state := callerState(r.Context())
-	if !isHandler(state.Grants, cur.Type, cur.Audience, scopeFor(cur.RunID, cur.CourseID, cur.OrgID)) {
+	if cur.Type == "discussion" || cur.Type == "staff_note" {
+		return web.InvalidField("/assignee", "Discussions and staff notes cannot be assigned.")
+	}
+	if !isThreadHandler(state.Grants, state.Caller.ID, cur) {
 		return web.Problem(web.Forbidden, "Only a handler may assign a thread.")
+	}
+	if body.Assignee != nil {
+		if (cur.Type == "post_report" || cur.Type == "grievance") && *body.Assignee == cur.AuthorID {
+			return web.InvalidField("/assignee", "The person who filed this thread cannot be assigned to it.")
+		}
+		if cur.ExcludedID != nil && *body.Assignee == *cur.ExcludedID {
+			return web.InvalidField("/assignee", "This person cannot be assigned to this thread.")
+		}
 	}
 	updated, err := tx.AssignThread(r.Context(), cur.ID, body.Assignee)
 	if err != nil {
@@ -485,6 +624,10 @@ func (s *Server) setParticipants(w http.ResponseWriter, r *http.Request, tx Tx) 
 		return web.InvalidField("/users", "At most 10 participants are allowed.")
 	}
 
+	state := callerState(r.Context())
+	if state.Caller.Suspended {
+		return web.Problem(web.UserSuspended, "Suspended users may not change participants.")
+	}
 	cur, err := tx.GetThread(r.Context(), ident)
 	if err != nil {
 		return err
@@ -492,9 +635,18 @@ func (s *Server) setParticipants(w http.ResponseWriter, r *http.Request, tx Tx) 
 	if err := web.CheckIfMatch(r, web.ETag(cur.ID, cur.UpdatedAt)); err != nil {
 		return err
 	}
-	state := callerState(r.Context())
-	if !isHandler(state.Grants, cur.Type, cur.Audience, scopeFor(cur.RunID, cur.CourseID, cur.OrgID)) {
+	if cur.Type == "discussion" || cur.Type == "staff_note" {
+		return web.InvalidField("/users", "Discussions and staff notes cannot have participants.")
+	}
+	if !isThreadHandler(state.Grants, state.Caller.ID, cur) {
 		return web.Problem(web.Forbidden, "Only a handler may change thread participants.")
+	}
+	if cur.ExcludedID != nil {
+		for _, u := range clean {
+			if u == *cur.ExcludedID {
+				return web.InvalidField("/users", "This person cannot be invited to this thread.")
+			}
+		}
 	}
 	updated, err := tx.SetParticipants(r.Context(), cur.ID, clean)
 	if err != nil {
@@ -516,7 +668,7 @@ func (s *Server) threadEvents(w http.ResponseWriter, r *http.Request, tx Tx) err
 		return err
 	}
 	state := callerState(r.Context())
-	if !isHandler(state.Grants, th.Type, th.Audience, scopeFor(th.RunID, th.CourseID, th.OrgID)) {
+	if !isThreadHandler(state.Grants, state.Caller.ID, th) {
 		return web.Problem(web.Forbidden, "Only a handler may read thread events.")
 	}
 	bind := "GET /forum/api/v1/threads/" + th.ID + "/events:" + state.Caller.ID

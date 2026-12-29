@@ -80,7 +80,7 @@ func (s *Server) createReply(w http.ResponseWriter, r *http.Request, tx Tx) erro
 	if th.Status != "open" && th.Status != "in_progress" {
 		return web.Problem(web.InvalidTransition, "This thread is closed for replies.")
 	}
-	if body.Internal && !isHandler(state.Grants, th.Type, th.Audience, scopeFor(th.RunID, th.CourseID, th.OrgID)) {
+	if body.Internal && (th.Type == "staff_note" || !isThreadHandler(state.Grants, state.Caller.ID, th)) {
 		return web.Problem(web.Forbidden, "Only a handler may post an internal reply.")
 	}
 	if err := tx.UpsertUser(r.Context(), state.Caller.ID, state.Caller.DisplayName); err != nil {
@@ -120,6 +120,9 @@ func (s *Server) patchReply(w http.ResponseWriter, r *http.Request, tx Tx) error
 		return err
 	}
 	state := callerState(r.Context())
+	if state.Caller.Suspended {
+		return web.Problem(web.UserSuspended, "Suspended users may not edit replies.")
+	}
 	if cur.AuthorID != state.Caller.ID {
 		return web.Problem(web.Forbidden, "Only the reply author may edit a reply.")
 	}
@@ -160,7 +163,10 @@ func (s *Server) setReplyStatus(w http.ResponseWriter, r *http.Request, tx Tx) e
 		return err
 	}
 	state := callerState(r.Context())
-	if !isHandler(state.Grants, th.Type, th.Audience, scopeFor(th.RunID, th.CourseID, th.OrgID)) {
+	if state.Caller.Suspended {
+		return web.Problem(web.UserSuspended, "Suspended users may not change reply status.")
+	}
+	if th.Type == "staff_note" || !isThreadHandler(state.Grants, state.Caller.ID, th) {
 		return web.Problem(web.Forbidden, "Only a handler may change reply status.")
 	}
 	if cur.Status == "removed" && body.Status != "removed" {

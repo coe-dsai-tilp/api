@@ -45,31 +45,41 @@ func TestParseAndLoadRepoForumMigrations(t *testing.T) {
 		t.Fatalf("expected UpTx=false DownTx=true, got %v %v", m.UpTx, m.DownTx)
 	}
 
-	dir := filepath.Join("..", "..", "forum", "migrations")
-	migs, err := Load(dir)
-	if err != nil {
-		t.Fatalf("Load(%s): %v", dir, err)
-	}
-	if len(migs) < 7 {
-		t.Fatalf("expected at least 7 forum migrations (6 draft + hardening), got %d", len(migs))
-	}
-	for i := 1; i < len(migs); i++ {
-		if migs[i-1].Version >= migs[i].Version {
-			t.Fatalf("migrations not strictly ordered: %s >= %s", migs[i-1].Version, migs[i].Version)
+	// Load check uses a temporary directory so this repo carries no duplicate copy of pgdb's migrations.
+	tmp := t.TempDir()
+	for _, name := range []string{"20261227100000_a.sql", "20261227100100_b.sql"} {
+		if err := os.WriteFile(filepath.Join(tmp, name), []byte("-- migrate:up\nSELECT 1;\n-- migrate:down\nSELECT 1;\n"), 0o600); err != nil {
+			t.Fatal(err)
 		}
+	}
+	migs, err := Load(tmp)
+	if err != nil {
+		t.Fatalf("Load(%s): %v", tmp, err)
+	}
+	if len(migs) != 2 {
+		t.Fatalf("expected 2 migrations, got %d", len(migs))
+	}
+	if migs[0].Version >= migs[1].Version {
+		t.Fatalf("migrations not strictly ordered: %s >= %s", migs[0].Version, migs[1].Version)
+	}
+	if err := ValidateDir(filepath.Join("..", "pgdb", "src", "forum", "migrations")); err != nil {
+		t.Fatalf("forum migrations dir must be allowed: %v", err)
 	}
 }
 
 // TestMigrationsAndRLSLive runs the full up -> status -> down all -> up again
-// cycle and validates RLS, trigger hardening, and least-privilege grants
-// against a throwaway PostgreSQL database when FORUM_TEST_DATABASE_URL is set.
+// cycle and validates RLS, trigger rules, and least-privilege grants against
+// pgdb/src/forum/migrations when FORUM_TEST_DATABASE_URL is set.
 func TestMigrationsAndRLSLive(t *testing.T) {
 	dsn := os.Getenv("FORUM_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("FORUM_TEST_DATABASE_URL is not set")
 	}
 	ctx := context.Background()
-	dir := filepath.Join("..", "..", "forum", "migrations")
+	dir := os.Getenv("FORUM_MIGRATIONS_DIR")
+	if dir == "" {
+		dir = filepath.Join("..", "..", "..", "pgdb", "src", "forum", "migrations")
+	}
 	migs, err := Load(dir)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -169,14 +179,14 @@ func TestMigrationsAndRLSLive(t *testing.T) {
 		t.Fatalf("anon read: %v", err)
 	}
 
-	// 3. Hardening check: post_report targeting a missing/invisible post raises 23514 (not 55000).
+	// 3. post_report targeting a missing/invisible post raises 23514 target-not-found.
 	err = asRole("forum_app", learnerA, learnerAGrants, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO thread(type, run_id, course_id, org_id, target_thread_id, author_id, title, body) VALUES ('post_report', $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, 'Bad', 'Report')`, runID, courseID, orgID, missing, learnerA)
+		_, err := tx.Exec(ctx, `INSERT INTO thread(type, run_id, course_id, org_id, reason, target_thread_id, author_id, title, body) VALUES ('post_report', $1::uuid, $2::uuid, $3::uuid, 'abuse', $4::uuid, $5::uuid, 'Bad', 'Report')`, runID, courseID, orgID, missing, learnerA)
 		return err
 	})
 	var pe *pgconn.PgError
-	if !errors.As(err, &pe) || pe.Code != "23514" {
-		t.Fatalf("expected 23514 for missing post_report target, got %v", err)
+	if !errors.As(err, &pe) || pe.Code != "23514" || !strings.Contains(pe.Message, "target-not-found") {
+		t.Fatalf("expected 23514 target-not-found for missing post_report target, got %v", err)
 	}
 
 	// 4. Internal reply hidden from learner A; learner A cannot change reply.status.
@@ -207,11 +217,11 @@ func TestMigrationsAndRLSLive(t *testing.T) {
 		_, err := tx.Exec(ctx, `UPDATE reply SET status = 'hidden' WHERE id = $1::uuid`, pubReplyID)
 		return err
 	})
-	if !errors.As(err, &pe) || pe.Code != "23514" || !strings.Contains(pe.Message, "handler") {
-		t.Fatalf("expected 23514 handler refusal when non-handler updates reply.status, got %v", err)
+	if !errors.As(err, &pe) || pe.Code != "42501" || !strings.Contains(pe.Message, "forbidden") {
+		t.Fatalf("expected 42501 forbidden when non-handler updates reply.status, got %v", err)
 	}
 
-	// 5. Least privilege: forum_app cannot read outbox, write thread_event, or call forum_anonymise_user.
+	// 5. Least privilege: forum_app cannot read outbox or call forum_erase_user with a caller set.
 	if err := asRole("forum_app", learnerA, learnerAGrants, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `SELECT id FROM outbox LIMIT 1`)
 		return err
@@ -219,13 +229,13 @@ func TestMigrationsAndRLSLive(t *testing.T) {
 		t.Fatal("forum_app must not SELECT from outbox")
 	}
 	if err := asRole("forum_app", learnerA, learnerAGrants, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `SELECT forum_anonymise_user($1::uuid)`, learnerA)
+		_, err := tx.Exec(ctx, `SELECT forum_erase_user($1::uuid)`, learnerA)
 		return err
 	}); err == nil {
-		t.Fatal("forum_app must not execute forum_anonymise_user")
+		t.Fatal("forum_app must not execute forum_erase_user with forum.user_id set")
 	}
 
-	// 6. Worker role can read outbox and anonymise user.
+	// 6. Worker role can read outbox and erase user with no caller set.
 	if err := asRole("forum_worker", "", nil, func(tx pgx.Tx) error {
 		var n int
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM outbox`).Scan(&n); err != nil {
@@ -234,7 +244,7 @@ func TestMigrationsAndRLSLive(t *testing.T) {
 		if n == 0 {
 			t.Fatal("expected trigger-written outbox rows visible to forum_worker")
 		}
-		_, err := tx.Exec(ctx, `SELECT forum_anonymise_user($1::uuid)`, learnerA)
+		_, err := tx.Exec(ctx, `SELECT forum_erase_user($1::uuid)`, learnerA)
 		return err
 	}); err != nil {
 		t.Fatalf("forum_worker checks failed: %v", err)

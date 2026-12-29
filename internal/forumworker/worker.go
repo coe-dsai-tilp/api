@@ -95,25 +95,48 @@ type Worker struct {
 	Log     *slog.Logger
 }
 
+func (w *Worker) logger() *slog.Logger {
+	if w.Log != nil {
+		return w.Log
+	}
+	return slog.Default()
+}
+
+func (w *Worker) cfg() Config {
+	d := DefaultConfig()
+	c := w.Cfg
+	if c.BatchSize <= 0 {
+		c.BatchSize = d.BatchSize
+	}
+	if c.PollInterval <= 0 {
+		c.PollInterval = d.PollInterval
+	}
+	if c.CleanupInterval <= 0 {
+		c.CleanupInterval = d.CleanupInterval
+	}
+	return c
+}
+
 // Run works until ctx ends. An error is logged, and the next pass tries again.
 func (w *Worker) Run(ctx context.Context) error {
-	poll := time.NewTicker(w.Cfg.PollInterval)
+	cfg := w.cfg()
+	poll := time.NewTicker(cfg.PollInterval)
 	defer poll.Stop()
 	var cleaned time.Time
 	for ctx.Err() == nil {
-		if time.Since(cleaned) >= w.Cfg.CleanupInterval {
+		if time.Since(cleaned) >= cfg.CleanupInterval {
 			cleaned = time.Now()
 			if n, err := w.DB.Cleanup(ctx); err != nil {
 				w.logErr(ctx, "clean-up failed", err)
 			} else if n > 0 {
-				w.Log.Info("cleaned up", "threads", n)
+				w.logger().Info("cleaned up", "threads", n)
 			}
 		}
 		n, err := w.ProcessOnce(ctx)
 		if err != nil {
 			w.logErr(ctx, "outbox pass failed", err)
 		}
-		if err == nil && n == w.Cfg.BatchSize {
+		if err == nil && n == cfg.BatchSize {
 			continue // there may be more
 		}
 		select {
@@ -126,13 +149,13 @@ func (w *Worker) Run(ctx context.Context) error {
 
 func (w *Worker) logErr(ctx context.Context, msg string, err error) {
 	if ctx.Err() == nil {
-		w.Log.Error(msg, "err", err)
+		w.logger().Error(msg, "err", err)
 	}
 }
 
 // ProcessOnce takes one batch and handles it. It returns how many it handled.
 func (w *Worker) ProcessOnce(ctx context.Context) (int, error) {
-	msgs, err := w.DB.Take(ctx, w.Cfg.BatchSize)
+	msgs, err := w.DB.Take(ctx, w.cfg().BatchSize)
 	if err != nil {
 		return 0, err
 	}
@@ -175,7 +198,7 @@ func (w *Worker) process(ctx context.Context, m Message) error {
 		return err
 	}
 	giveUp := errors.Is(err, errNoUse) || errors.Is(err, forum.ErrCoreUserErased)
-	log := w.Log.With("id", m.ID, "kind", m.Kind, "attempts", m.Attempts, "err", err)
+	log := w.logger().With("id", m.ID, "kind", m.Kind, "attempts", m.Attempts, "err", err)
 	if giveUp || m.Attempts >= maxAttempts {
 		log.Error("message given up")
 	} else {

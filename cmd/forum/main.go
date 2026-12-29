@@ -114,7 +114,7 @@ func run(log *slog.Logger) error {
 		}
 		defer erasurePool.Close()
 	} else {
-		log.Warn("FORUM_ERASURE_DATABASE_URL is not set; POST /internal/erasures requires forum_worker execute grant on forum_anonymise_user")
+		log.Warn("FORUM_ERASURE_DATABASE_URL is not set; POST /internal/erasures will call forum_erase_user on the forum_app pool with forum.user_id unset")
 	}
 
 	var attachments forum.AttachmentStore

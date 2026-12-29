@@ -293,6 +293,12 @@ func (s *Server) createAttachment(w http.ResponseWriter, r *http.Request, tx Tx)
 		return mapDBError(err)
 	}
 	state := callerState(r.Context())
+	if state.Caller.Suspended && th.Type != "grievance" {
+		return web.Problem(web.UserSuspended, "Suspended users may only attach files to their grievances.")
+	}
+	if th.Status != "open" && th.Status != "in_progress" {
+		return web.Problem(web.InvalidTransition, "Files can only be added while the thread is open.")
+	}
 	if req.ReplyID == nil {
 		if th.AuthorID != state.Caller.ID {
 			return web.Problem(web.Forbidden, "Only the thread author may attach files to the thread.")
@@ -307,6 +313,9 @@ func (s *Server) createAttachment(w http.ResponseWriter, r *http.Request, tx Tx)
 		}
 		if rep.AuthorID != state.Caller.ID {
 			return web.Problem(web.Forbidden, "Only the reply author may attach files to the reply.")
+		}
+		if rep.Status != "visible" {
+			return web.Problem(web.InvalidTransition, "Files cannot be added to a hidden or removed reply.")
 		}
 	}
 

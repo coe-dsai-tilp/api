@@ -46,7 +46,7 @@ var (
 
 // ValidateDir rejects Core and search migration directories.
 func ValidateDir(dir string) error {
-	norm := strings.ToLower(filepath.ToSlash(filepath.Clean(dir)))
+	norm := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(dir, `\`, "/"))))
 	if strings.Contains(norm, "pgdb/src/core") || strings.Contains(norm, "src/core/migrations") {
 		return fmt.Errorf("refusing Core migration directory %q in forum-migrate", dir)
 	}

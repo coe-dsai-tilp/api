@@ -267,17 +267,20 @@ func (c *Core) PermissionHolders(ctx context.Context, permission string, runID, 
 		}
 	}
 	var out struct {
-		Users []string `json:"users"`
+		Users *[]string `json:"users"`
 	}
 	if err := c.get(ctx, c.rootURL+"/internal/permission-holders?"+q.Encode(), c.serviceToken, true, &out); err != nil {
 		return nil, err
 	}
-	for _, id := range out.Users {
+	if out.Users == nil {
+		return nil, fmt.Errorf("%w: missing users list", ErrCoreUnavailable)
+	}
+	for _, id := range *out.Users {
 		if !isUUID(id) {
 			return nil, fmt.Errorf("%w: invalid user id", ErrCoreUnavailable)
 		}
 	}
-	return out.Users, nil
+	return *out.Users, nil
 }
 
 func (c *Core) get(ctx context.Context, fullURL, token string, service bool, dst any) error {

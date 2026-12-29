@@ -6,7 +6,7 @@
 //	forum-migrate status   show applied/pending status and checksum drift
 //	forum-migrate drop     drop the forum database (APP_ENV=development only)
 //
-// It defaults to forum/migrations and refuses Core or search directories.
+// It defaults to ../pgdb/src/forum/migrations and refuses Core or search directories.
 package main
 
 import (
@@ -46,7 +46,7 @@ func main() {
 
 	dir := os.Getenv("FORUM_MIGRATIONS_DIR")
 	if dir == "" {
-		dir = "forum/migrations"
+		dir = "../pgdb/src/forum/migrations"
 	}
 	migs, err := forummigrate.Load(dir)
 	fail(err)

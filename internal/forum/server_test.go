@@ -91,29 +91,37 @@ func (s *stubAttachments) DeleteObject(_ context.Context, key string) error {
 }
 
 type memStore struct {
-	mu          sync.Mutex
-	pingErr     error
-	types       []ThreadType
-	users       map[string]string
-	threads     map[string]ThreadRecord
-	replies     map[string]ReplyRecord
-	events      map[string][]EventRecord
-	attachments map[string]AttachmentRecord
-	erased      []string
-	seq         int
+	mu           sync.Mutex
+	pingErr      error
+	types        []ThreadType
+	users        map[string]string
+	threads      map[string]ThreadRecord
+	reportedPost map[string]ReportedPostRecord
+	infractions  map[string]InfractionRecord
+	replies      map[string]ReplyRecord
+	events       map[string][]EventRecord
+	attachments  map[string]AttachmentRecord
+	erased       []string
+	seq          int
 }
 
 func newMemStore() *memStore {
+	five := 5
+	zero := 0
 	return &memStore{
 		types: []ThreadType{
-			{Type: "discussion", Title: "Discussion", RunRequired: true, Visibility: "run_members", Statuses: []string{"open", "locked", "hidden", "removed"}},
-			{Type: "grievance", Title: "Grievance", RunRequired: false, Visibility: "private", Statuses: []string{"open", "in_progress", "resolved", "dismissed", "withdrawn"}},
+			{Type: "discussion", Title: "Discussion", RefPrefix: "DIS", RunRequired: true, Visibility: "run_members", Statuses: []string{"open", "locked", "hidden", "removed"}},
+			{Type: "post_report", Title: "Report on a post", RefPrefix: "RPT", RunRequired: true, Visibility: "private", Statuses: []string{"open", "in_progress", "resolved", "dismissed", "withdrawn"}, EditMinutes: &zero},
+			{Type: "grievance", Title: "Grievance", RefPrefix: "GRV", RunRequired: false, Visibility: "private", Statuses: []string{"open", "in_progress", "resolved", "dismissed", "withdrawn"}, EditMinutes: &zero},
+			{Type: "staff_note", Title: "Internal note", RefPrefix: "NOT", RunRequired: false, Visibility: "private", Statuses: []string{"open", "closed"}, EditMinutes: &five},
 		},
-		users:       map[string]string{},
-		threads:     map[string]ThreadRecord{},
-		replies:     map[string]ReplyRecord{},
-		events:      map[string][]EventRecord{},
-		attachments: map[string]AttachmentRecord{},
+		users:        map[string]string{},
+		threads:      map[string]ThreadRecord{},
+		reportedPost: map[string]ReportedPostRecord{},
+		infractions:  map[string]InfractionRecord{},
+		replies:      map[string]ReplyRecord{},
+		events:       map[string][]EventRecord{},
+		attachments:  map[string]AttachmentRecord{},
 	}
 }
 
@@ -147,10 +155,22 @@ type memTx struct {
 }
 
 func (t *memTx) visible(th ThreadRecord) bool {
-	if isHandler(t.grants, th.Type, th.Audience, scopeFor(th.RunID, th.CourseID, th.OrgID)) {
+	if isThreadHandler(t.grants, t.uid, th) {
 		return true
 	}
 	if th.Type == "staff_note" {
+		scope := scopeFor(th.RunID, th.CourseID, th.OrgID)
+		if th.SubjectType != nil && *th.SubjectType == "user" && th.SubjectRef != nil && *th.SubjectRef == t.uid {
+			return false
+		}
+		if allowed(t.grants, "note.read", scope) {
+			return true
+		}
+		for _, a := range th.Audience {
+			if a == t.uid && isStaff(t.grants, scope) {
+				return true
+			}
+		}
 		return false
 	}
 	if th.AuthorID == t.uid {
@@ -186,12 +206,16 @@ func (t *memTx) CreateThread(_ context.Context, in NewThread) (ThreadRecord, err
 	id := t.m.nextUUID()
 	prefix := map[string]string{"discussion": "DIS", "post_report": "RPT", "content_report": "CPR", "grievance": "GRV", "staff_note": "NOT"}[in.Type]
 	ref := fmt.Sprintf("%s-2026-%06d", prefix, t.m.seq)
+	aud := in.Audience
+	if aud == nil {
+		aud = []string{}
+	}
 	th := ThreadRecord{
 		ID: id, Ref: ref, Type: in.Type,
 		RunID: in.RunID, CourseID: in.CourseID, OrgID: in.OrgID,
 		SubjectType: in.SubjectType, SubjectRef: in.SubjectRef,
-		TargetThreadID: in.TargetThreadID, TargetReplyID: in.TargetReplyID,
-		Audience: in.Audience, AuthorID: in.AuthorID, Participants: []string{},
+		Reason: in.Reason, TargetThreadID: in.TargetThreadID, TargetReplyID: in.TargetReplyID,
+		InfractionID: in.InfractionID, Audience: aud, AuthorID: in.AuthorID, Participants: []string{},
 		Title: in.Title, Body: in.Body, Status: "open",
 		LastActivityAt: now, CreatedAt: now, UpdatedAt: now,
 	}
@@ -201,6 +225,18 @@ func (t *memTx) CreateThread(_ context.Context, in NewThread) (ThreadRecord, err
 		ID: t.m.nextUUID(), ThreadID: id, ActorID: &actor, Action: "create", Detail: json.RawMessage(`{"type":"` + in.Type + `"}`), At: now,
 	})
 	return th, nil
+}
+
+func (t *memTx) GetReportedPost(_ context.Context, reportID string) (*ReportedPostRecord, error) {
+	th, ok := t.m.threads[reportID]
+	if !ok || !isThreadHandler(t.grants, t.uid, th) {
+		return nil, nil
+	}
+	rp, ok := t.m.reportedPost[reportID]
+	if !ok {
+		return nil, nil
+	}
+	return &rp, nil
 }
 
 func (t *memTx) GetThread(_ context.Context, ident string) (ThreadRecord, error) {
@@ -225,6 +261,15 @@ func (t *memTx) ListThreads(_ context.Context, f ThreadFilter) ([]ThreadRecord, 
 			continue
 		}
 		if f.Status != "" && th.Status != f.Status {
+			continue
+		}
+		if f.Mine && th.AuthorID != f.CallerID {
+			continue
+		}
+		if f.AssignedToMe && (th.AssigneeID == nil || *th.AssigneeID != f.CallerID) {
+			continue
+		}
+		if f.Overdue && (th.ClosedAt != nil || th.DueAt == nil || !th.DueAt.Before(time.Now())) {
 			continue
 		}
 		if f.Query != "" && !strings.Contains(strings.ToLower(th.Title+" "+th.Body), strings.ToLower(f.Query)) {
@@ -283,12 +328,12 @@ func (t *memTx) SetThreadStatus(_ context.Context, id, status string, resolution
 		return ThreadRecord{}, pgx.ErrNoRows
 	}
 	th.Status = status
-	if resolution != nil {
-		th.Resolution = resolution
-	}
+	th.Resolution = resolution
 	now := time.Now().UTC()
 	if status == "resolved" || status == "dismissed" || status == "withdrawn" || status == "removed" || status == "closed" {
 		th.ClosedAt = &now
+	} else {
+		th.ClosedAt = nil
 	}
 	return t.bump(th), nil
 }
@@ -324,7 +369,7 @@ func (t *memTx) ListReplies(_ context.Context, threadID string, f ListFilter) ([
 	if !ok || !t.visible(th) {
 		return nil, nil
 	}
-	handler := isHandler(t.grants, th.Type, th.Audience, scopeFor(th.RunID, th.CourseID, th.OrgID))
+	handler := isThreadHandler(t.grants, t.uid, th)
 	var out []ReplyRecord
 	for _, r := range t.m.replies {
 		if r.ThreadID != threadID {
@@ -350,7 +395,7 @@ func (t *memTx) GetReply(_ context.Context, id string) (ReplyRecord, error) {
 	if !ok || !t.visible(th) {
 		return ReplyRecord{}, pgx.ErrNoRows
 	}
-	handler := isHandler(t.grants, th.Type, th.Audience, scopeFor(th.RunID, th.CourseID, th.OrgID))
+	handler := isThreadHandler(t.grants, t.uid, th)
 	if !handler && r.Internal {
 		return ReplyRecord{}, pgx.ErrNoRows
 	}
@@ -398,6 +443,63 @@ func (t *memTx) SetReplyStatus(_ context.Context, id, status string) (ReplyRecor
 	rep.UpdatedAt = next
 	t.m.replies[id] = rep
 	return rep, nil
+}
+
+func (t *memTx) CreateInfraction(_ context.Context, in NewInfraction) (InfractionRecord, error) {
+	now := time.Now().UTC().Truncate(time.Nanosecond)
+	id := t.m.nextUUID()
+	rec := InfractionRecord{
+		ID: id, Ref: fmt.Sprintf("INF-2026-%06d", t.m.seq),
+		UserID: in.UserID, RunID: in.RunID, CourseID: in.CourseID, OrgID: in.OrgID,
+		ReportID: in.ReportID, Reason: in.Reason, Body: in.Body, RecordedBy: in.RecordedBy,
+		Status: "active", CreatedAt: now, UpdatedAt: now,
+	}
+	t.m.infractions[id] = rec
+	return rec, nil
+}
+
+func (t *memTx) GetInfraction(_ context.Context, ident string) (InfractionRecord, error) {
+	for _, rec := range t.m.infractions {
+		if rec.ID == ident || rec.Ref == ident {
+			return rec, nil
+		}
+	}
+	return InfractionRecord{}, pgx.ErrNoRows
+}
+
+func (t *memTx) ListInfractions(_ context.Context, f InfractionFilter) ([]InfractionRecord, error) {
+	var out []InfractionRecord
+	for _, rec := range t.m.infractions {
+		if f.UserID != "" && rec.UserID != f.UserID {
+			continue
+		}
+		if f.RunID != "" && (rec.RunID == nil || *rec.RunID != f.RunID) {
+			continue
+		}
+		if f.Status != "" && rec.Status != f.Status {
+			continue
+		}
+		out = append(out, rec)
+	}
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
+	}
+	return out, nil
+}
+
+func (t *memTx) OverturnInfraction(_ context.Context, id string) (InfractionRecord, error) {
+	rec, ok := t.m.infractions[id]
+	if !ok {
+		return InfractionRecord{}, pgx.ErrNoRows
+	}
+	now := time.Now().UTC()
+	by := t.uid
+	rec.Status = "overturned"
+	rec.OverturnedBy = &by
+	rec.OverturnedAt = &now
+	rec.UpdatedAt = now.Add(time.Millisecond)
+	t.m.infractions[id] = rec
+	return rec, nil
 }
 
 func (t *memTx) CreateAttachment(_ context.Context, in NewAttachment) (AttachmentRecord, error) {
@@ -472,7 +574,8 @@ func newTestServer(t *testing.T) (http.Handler, *memStore, *stubCore, *stubAttac
 					{Permission: "report.handle", ScopeType: "run", ScopeID: &runID},
 					{Permission: "grievance.handle", ScopeType: "platform"},
 					{Permission: "note.read", ScopeType: "platform"},
-					{Permission: "note.write", ScopeType: "platform"},
+					{Permission: "note.create", ScopeType: "platform"},
+					{Permission: "infraction.record", ScopeType: "platform"},
 				},
 			},
 			"dev:suspended": {
@@ -632,15 +735,26 @@ func TestThreadLifecycleETagIdempotencyAndPagination(t *testing.T) {
 		t.Fatalf("handler reading events failed: %d", r.Code)
 	}
 
-	// Assign & participants (handler-only).
-	if r := doReq(h, "POST", "/forum/api/v1/threads/"+id+"/assign", "dev:asha", `{"assignee":"`+testUserB+`"}`, map[string]string{"If-Match": etag}); r.Code != 403 {
+	// Assign & participants (discussions cannot be assigned; grievances can).
+	if r := doReq(h, "POST", "/forum/api/v1/threads/"+id+"/assign", "dev:asha", `{"assignee":"`+testUserB+`"}`, map[string]string{"If-Match": etag}); r.Code != 422 {
+		t.Fatalf("assign on discussion should be 422, got %d", r.Code)
+	}
+	rGrv := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"grievance","title":"Grade","body":"Review"}`, nil)
+	if rGrv.Code != 201 {
+		t.Fatalf("create grievance: %d %s", rGrv.Code, rGrv.Body.String())
+	}
+	grvID := decodeMap(t, rGrv)["id"].(string)
+	grvETag := rGrv.Header().Get("ETag")
+	if r := doReq(h, "POST", "/forum/api/v1/threads/"+grvID+"/assign", "dev:asha", `{"assignee":"`+testUserB+`"}`, map[string]string{"If-Match": grvETag}); r.Code != 403 {
 		t.Fatalf("non-handler assign should be 403, got %d", r.Code)
 	}
-	rAssign := doReq(h, "POST", "/forum/api/v1/threads/"+id+"/assign", "dev:ravi", `{"assignee":"`+testUserB+`"}`, map[string]string{"If-Match": etag})
+	if r := doReq(h, "POST", "/forum/api/v1/threads/"+grvID+"/assign", "dev:ravi", `{"assignee":"`+testUserA+`"}`, map[string]string{"If-Match": grvETag}); r.Code != 422 {
+		t.Fatalf("assigning grievance author should be 422, got %d", r.Code)
+	}
+	rAssign := doReq(h, "POST", "/forum/api/v1/threads/"+grvID+"/assign", "dev:ravi", `{"assignee":"`+testUserB+`"}`, map[string]string{"If-Match": grvETag})
 	if rAssign.Code != 200 {
 		t.Fatalf("handler assign failed: %d %s", rAssign.Code, rAssign.Body.String())
 	}
-	etag = rAssign.Header().Get("ETag")
 
 	// Second thread + pagination + cursor binding.
 	doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"cs101","title":"Q2","body":"Second"}`, nil)
@@ -672,11 +786,14 @@ func TestThreadLifecycleETagIdempotencyAndPagination(t *testing.T) {
 func TestStaffNoteAndRepliesAndAttachmentsAndErasure(t *testing.T) {
 	h, store, _, _ := newTestServer(t)
 
-	// Staff note: Asha forbidden, Ravi allowed for "authors".
-	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"staff_note","audience":"authors","title":"Note","body":"Text"}`, nil); r.Code != 403 {
+	// Staff note: Asha forbidden, Ravi allowed with picked UUID audience.
+	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"staff_note","audience":["`+testUserB+`"],"title":"Note","body":"Text"}`, nil); r.Code != 403 {
 		t.Fatalf("asha staff_note: %d", r.Code)
 	}
-	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:ravi", `{"type":"staff_note","audience":"authors","title":"Note","body":"Text"}`, nil); r.Code != 201 {
+	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:ravi", `{"type":"staff_note","audience":["`+testUserA+`"],"subject":{"type":"user","ref":"`+testUserA+`"},"title":"Note","body":"Text"}`, nil); r.Code != 422 {
+		t.Fatalf("subject in staff_note audience should be 422, got %d", r.Code)
+	}
+	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:ravi", `{"type":"staff_note","audience":["`+testUserB+`"],"title":"Note","body":"Text"}`, nil); r.Code != 201 {
 		t.Fatalf("ravi staff_note: %d %s", r.Code, r.Body.String())
 	}
 
@@ -752,10 +869,18 @@ func TestMapDBError(t *testing.T) {
 		{&pgconn.PgError{Code: "22P02"}, 422},
 		{&pgconn.PgError{Code: "23505"}, 409},
 		{&pgconn.PgError{Code: "42501"}, 403},
-		{&pgconn.PgError{Code: "23514", Message: "only a handler may change the status"}, 403},
-		{&pgconn.PgError{Code: "23514", Message: "a removed thread stays removed"}, 409},
-		{&pgconn.PgError{Code: "23514", Message: "the reported post is not in this run"}, 422},
+		{&pgconn.PgError{Code: "23514", Message: "forbidden"}, 422},
+		{&pgconn.PgError{Code: "23514", Message: "invalid-transition"}, 409},
+		{&pgconn.PgError{Code: "23514", Message: "not-editable"}, 403},
+		{&pgconn.PgError{Code: "23514", Message: "thread-closed"}, 409},
+		{&pgconn.PgError{Code: "23514", Message: "target-not-found"}, 422},
+		{&pgconn.PgError{Code: "23514", Message: "run-required"}, 422},
+		{&pgconn.PgError{Code: "23514", Message: "user-erased"}, 410},
+		{&pgconn.PgError{Code: "23514", ConstraintName: "thread_assignee_not_author"}, 422},
+		{&pgconn.PgError{Code: "23514", ConstraintName: "thread_audience_subject"}, 422},
+		{&pgconn.PgError{Code: "23514", ConstraintName: "thread_excluded"}, 422},
 		{&pgconn.PgError{Code: "23514", ConstraintName: "thread_resolution"}, 422},
+		{&pgconn.PgError{Code: "23505", ConstraintName: "thread_one_appeal_idx"}, 409},
 	}
 	for _, tc := range cases {
 		var we *web.Error

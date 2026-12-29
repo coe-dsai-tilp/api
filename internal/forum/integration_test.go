@@ -43,20 +43,22 @@ func (m *memAttachStore) DeleteObject(_ context.Context, key string) error {
 	return nil
 }
 
-// TestForumEndToEndLive exercises the real PostgreSQL 18 schema (roles, RLS,
-// triggers, PGStore, PGIdempotencyStore, ErasurePool) together with the HTTP
-// server, Core HTTP client and retention cleanup. The worker has its own live test,
-// on the database of pgdb (internal/forumworker).
+// TestForumEndToEndLive exercises pgdb/src/forum migrations (roles, RLS, triggers,
+// PGStore, PGIdempotencyStore on idempotency_key, forum_erase_user, forum_cleanup)
+// together with the forum HTTP server and Core HTTP client.
 // Runs when FORUM_E2E_DATABASE_URL is set.
 func TestForumEndToEndLive(t *testing.T) {
 	dsn := os.Getenv("FORUM_E2E_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("FORUM_E2E_DATABASE_URL is not set")
 	}
+	dir := os.Getenv("FORUM_MIGRATIONS_DIR")
+	if dir == "" {
+		dir = filepath.Join("..", "..", "..", "pgdb", "src", "forum", "migrations")
+	}
 	ctx := context.Background()
 
-	// Apply all forum migrations as owner.
-	migs, err := forummigrate.Load(filepath.Join("..", "..", "forum", "migrations"))
+	migs, err := forummigrate.Load(dir)
 	if err != nil {
 		t.Fatalf("load migrations: %v", err)
 	}
@@ -93,8 +95,10 @@ func TestForumEndToEndLive(t *testing.T) {
 		ashaID  = "11111111-1111-4111-8111-111111111111"
 		raviID  = "22222222-2222-4222-8222-222222222222"
 		modID   = "33333333-3333-4333-8333-333333333333"
+		mod2ID  = "33333333-3333-4333-8333-333333333334"
 		adminID = "44444444-4444-4444-8444-444444444444"
 		suspID  = "55555555-5555-4555-8555-555555555555"
+		privID  = "66666666-6666-4666-8666-666666666666"
 		runID   = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 		run2ID  = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 		crsID   = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
@@ -104,10 +108,8 @@ func TestForumEndToEndLive(t *testing.T) {
 	)
 
 	var (
-		mu         sync.Mutex
-		coreDown   bool
-		notices    []map[string]string
-		noticeKeys = map[string]map[string]string{}
+		mu       sync.Mutex
+		coreDown bool
 	)
 
 	mockCore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +130,8 @@ func TestForumEndToEndLive(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": raviID, "display_name": "Ravi", "status": "active"})
 			case "Bearer dev:mod":
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": modID, "display_name": "Mod", "status": "active"})
+			case "Bearer dev:mod2":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": mod2ID, "display_name": "Mod2", "status": "active"})
 			case "Bearer dev:admin":
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": adminID, "display_name": "Admin", "status": "active"})
 			case "Bearer dev:suspended":
@@ -156,16 +160,24 @@ func TestForumEndToEndLive(t *testing.T) {
 					grant("post.moderate", "run", runID),
 					grant("report.handle", "run", runID),
 					grant("run.write", "run", runID),
+					grant("infraction.record", "run", runID),
 					grant("grievance.handle", "platform", ""),
+					grant("note.create", "run", runID),
 					grant("note.read", "platform", ""),
-					grant("note.write", "platform", ""),
-					grant("run.approve", "platform", ""),
+				}})
+			case "Bearer dev:mod2":
+				_ = json.NewEncoder(w).Encode(map[string]any{"suspended": false, "items": []any{
+					grant("post.read", "run", runID),
+					grant("post.moderate", "run", runID),
+					grant("report.handle", "run", runID),
+					grant("infraction.record", "run", runID),
+					grant("grievance.handle", "platform", ""),
+					grant("note.create", "run", runID),
 				}})
 			case "Bearer dev:admin":
 				_ = json.NewEncoder(w).Encode(map[string]any{"suspended": false, "items": []any{
+					grant("note.create", "platform", ""),
 					grant("note.read", "platform", ""),
-					grant("note.write", "platform", ""),
-					grant("user.suspend", "platform", ""),
 				}})
 			case "Bearer dev:suspended":
 				_ = json.NewEncoder(w).Encode(map[string]any{"suspended": true, "items": []any{}})
@@ -186,32 +198,19 @@ func TestForumEndToEndLive(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"run": map[string]any{"id": runID}, "course": map[string]any{"id": crsID}, "org": map[string]any{"id": orgID},
 			})
+		case r.Method == "GET" && r.URL.Path == "/internal/permission-holders":
+			if authz != "Bearer "+svcTok {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"users": []string{modID, mod2ID, adminID}})
 		case r.Method == "POST" && r.URL.Path == "/api/v1/users/lookup":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{
 				map[string]string{"id": ashaID, "display_name": "Asha"},
 				map[string]string{"id": raviID, "display_name": "Ravi"},
 				map[string]string{"id": modID, "display_name": "Mod"},
+				map[string]string{"id": mod2ID, "display_name": "Mod2"},
 			}})
-		case r.Method == "POST" && r.URL.Path == "/internal/notices":
-			if authz != "Bearer "+svcTok {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			key := r.Header.Get("Idempotency-Key")
-			var body map[string]string
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			if prev, exists := noticeKeys[key]; exists {
-				mu.Unlock()
-				w.WriteHeader(http.StatusCreated)
-				_ = json.NewEncoder(w).Encode(prev)
-				return
-			}
-			noticeKeys[key] = body
-			notices = append(notices, body)
-			mu.Unlock()
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]string{"id": key, "kind": "forum", "text": "activity"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -256,7 +255,7 @@ func TestForumEndToEndLive(t *testing.T) {
 		return out
 	}
 
-	// F1: Discussion create (with DB-backed Idempotency-Key), read, reply, edit, search.
+	// F1: Discussion create (DB-backed idempotency_key), read, reply, edit, search, run short code.
 	idemKey := "99999999-9999-4999-8999-999999999991"
 	r := do("POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"run1","title":"Live PG Discussion","body":"PostgreSQL works"}`, map[string]string{"Idempotency-Key": idemKey})
 	if r.Code != 201 {
@@ -265,7 +264,6 @@ func TestForumEndToEndLive(t *testing.T) {
 	disc := jmap(r)
 	discID := disc["id"].(string)
 	discRef := disc["ref"].(string)
-	discETag := r.Header().Get("ETag")
 
 	// DB idempotency replay returns same thread.
 	rReplay := do("POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"run1","title":"Live PG Discussion","body":"PostgreSQL works"}`, map[string]string{"Idempotency-Key": idemKey})
@@ -273,8 +271,14 @@ func TestForumEndToEndLive(t *testing.T) {
 		t.Fatalf("F1 DB idempotency replay failed: %d %s", rReplay.Code, rReplay.Body.String())
 	}
 
-	// Search finds the discussion.
-	rSearch := do("POST", "/forum/api/v1/threads/search", "dev:ravi", `{"q":"PostgreSQL"}`, nil)
+	// Failed request frees the idempotency key so caller can retry.
+	failKey := "99999999-9999-4999-8999-999999999992"
+	if r := do("POST", "/forum/api/v1/threads", "dev:asha", `{"type":"post_report","run":"run1","reason":"abuse","title":"Bad","body":"Spam","target":{"kind":"thread","id":"99999999-9999-4999-8999-000000000000"}}`, map[string]string{"Idempotency-Key": failKey}); r.Code != 422 {
+		t.Fatalf("F1 bad report expected 422, got %d %s", r.Code, r.Body.String())
+	}
+
+	// Search finds the discussion (including short code run filter).
+	rSearch := do("POST", "/forum/api/v1/threads/search", "dev:ravi", `{"q":"PostgreSQL","run":"run1"}`, nil)
 	if rSearch.Code != 200 || len(jmap(rSearch)["items"].([]any)) != 1 {
 		t.Fatalf("F1 search failed: %d %s", rSearch.Code, rSearch.Body.String())
 	}
@@ -291,33 +295,75 @@ func TestForumEndToEndLive(t *testing.T) {
 		t.Fatalf("F1 patch reply: %d %s", rRepPatch.Code, rRepPatch.Body.String())
 	}
 
-	// Non-handler Asha cannot hide Ravi's reply (trigger hardening check through HTTP!).
+	// Non-handler Asha cannot hide Ravi's reply.
 	if r := do("POST", "/forum/api/v1/replies/"+repID+"/status", "dev:asha", `{"status":"hidden"}`, map[string]string{"If-Match": rRepPatch.Header().Get("ETag")}); r.Code != 403 {
 		t.Fatalf("F1 non-handler reply status expected 403, got %d %s", r.Code, r.Body.String())
 	}
 
-	// F2: post_report with missing target -> 422 (hardening fix), valid target -> 201, Ravi cannot see Asha's report.
-	if r := do("POST", "/forum/api/v1/threads", "dev:asha", `{"type":"post_report","run":"run1","title":"Bad","body":"Spam","target":{"kind":"thread","id":"99999999-9999-4999-8999-000000000000"}}`, nil); r.Code != 422 {
-		t.Fatalf("F2 missing target expected 422, got %d %s", r.Code, r.Body.String())
-	}
-	rRpt := do("POST", "/forum/api/v1/threads", "dev:asha", fmt.Sprintf(`{"type":"post_report","run":"run1","title":"Flag","body":"Check","target":{"kind":"thread","id":"%s"}}`, discID), nil)
+	// F2: post_report with reason + reported_post snapshot + self-assignment/self-handling rules.
+	rRpt := do("POST", "/forum/api/v1/threads", "dev:mod", fmt.Sprintf(`{"type":"post_report","run":"run1","reason":"abuse","title":"Flag","body":"Check","target":{"kind":"reply","id":"%s"}}`, repID), nil)
 	if rRpt.Code != 201 {
 		t.Fatalf("F2 create post_report: %d %s", rRpt.Code, rRpt.Body.String())
 	}
 	rptID := jmap(rRpt)["id"].(string)
+	// Reporter (mod) cannot see reported_post snapshot, cannot resolve own report, cannot record infraction from it.
+	rRptMod := do("GET", "/forum/api/v1/threads/"+rptID, "dev:mod", "", nil)
+	if rRptMod.Code != 200 || jmap(rRptMod)["reported_post"] != nil {
+		t.Fatalf("F2 reporter should not see reported_post snapshot: %d %s", rRptMod.Code, rRptMod.Body.String())
+	}
+	if r := do("POST", "/forum/api/v1/threads/"+rptID+"/status", "dev:mod", `{"status":"resolved","resolution":"Self"}`, map[string]string{"If-Match": rRpt.Header().Get("ETag")}); r.Code != 403 {
+		t.Fatalf("F2 reporter resolving own report expected 403, got %d", r.Code)
+	}
+	if r := do("POST", "/forum/api/v1/infractions", "dev:mod", fmt.Sprintf(`{"user_id":"%s","report_id":"%s","reason":"abuse","body":"Self warn"}`, raviID, rptID), nil); r.Code != 403 {
+		t.Fatalf("F2 reporter recording infraction from own report expected 403, got %d %s", r.Code, r.Body.String())
+	}
+	// Ravi (writer of reported reply) cannot see the report.
 	if r := do("GET", "/forum/api/v1/threads/"+rptID, "dev:ravi", "", nil); r.Code != 404 {
 		t.Fatalf("F2 private post_report leaked to Ravi: %d", r.Code)
 	}
-	// Mod resolves report with resolution.
-	rRptStatus := do("POST", "/forum/api/v1/threads/"+rptID+"/status", "dev:mod", `{"status":"resolved","resolution":"Reviewed"}`, map[string]string{"If-Match": rRpt.Header().Get("ETag")})
-	if rRptStatus.Code != 200 {
-		t.Fatalf("F2 mod resolve report: %d %s", rRptStatus.Code, rRptStatus.Body.String())
+	// Mod2 (different handler) sees reported_post snapshot, cannot assign reporter (mod), records infraction, and resolves.
+	rRptMod2 := do("GET", "/forum/api/v1/threads/"+rptID, "dev:mod2", "", nil)
+	if rRptMod2.Code != 200 || jmap(rRptMod2)["reported_post"] == nil {
+		t.Fatalf("F2 mod2 should see reported_post snapshot: %d %s", rRptMod2.Code, rRptMod2.Body.String())
+	}
+	if r := do("POST", "/forum/api/v1/threads/"+rptID+"/assign", "dev:mod2", fmt.Sprintf(`{"assignee":"%s"}`, modID), map[string]string{"If-Match": rRptMod2.Header().Get("ETag")}); r.Code != 422 {
+		t.Fatalf("F2 assigning report author expected 422, got %d %s", r.Code, r.Body.String())
+	}
+	rInf := do("POST", "/forum/api/v1/infractions", "dev:mod2", fmt.Sprintf(`{"user_id":"%s","report_id":"%s","reason":"abuse","body":"Warning"}`, raviID, rptID), nil)
+	if rInf.Code != 201 {
+		t.Fatalf("F2 mod2 record infraction: %d %s", rInf.Code, rInf.Body.String())
+	}
+	infID := jmap(rInf)["id"].(string)
+	infETag := rInf.Header().Get("ETag")
+
+	// Ravi appeals the infraction; mod2 (recorder) cannot see the appeal; mod overturns it.
+	rAppeal := do("POST", "/forum/api/v1/threads", "dev:ravi", fmt.Sprintf(`{"type":"grievance","infraction_id":"%s","title":"Appeal","body":"Unfair"}`, infID), nil)
+	if rAppeal.Code != 201 {
+		t.Fatalf("F2 create appeal: %d %s", rAppeal.Code, rAppeal.Body.String())
+	}
+	appealID := jmap(rAppeal)["id"].(string)
+	if r := do("GET", "/forum/api/v1/threads/"+appealID, "dev:mod2", "", nil); r.Code != 404 {
+		t.Fatalf("F2 appeal leaked to infraction recorder: %d", r.Code)
+	}
+	if r := do("POST", "/forum/api/v1/infractions/"+infID+"/overturn", "dev:mod2", "", map[string]string{"If-Match": infETag}); r.Code != 403 {
+		t.Fatalf("F2 recorder overturning infraction expected 403, got %d", r.Code)
+	}
+	if r := do("POST", "/forum/api/v1/infractions/"+infID+"/overturn", "dev:mod", "", map[string]string{"If-Match": infETag}); r.Code != 200 {
+		t.Fatalf("F2 mod overturn infraction: %d %s", r.Code, r.Body.String())
 	}
 
-	// F3: content_report.
+	// Mod2 resolves report with resolution.
+	if r := do("POST", "/forum/api/v1/threads/"+rptID+"/status", "dev:mod2", `{"status":"resolved","resolution":"Reviewed"}`, map[string]string{"If-Match": rRptMod2.Header().Get("ETag")}); r.Code != 200 {
+		t.Fatalf("F2 mod2 resolve report: %d %s", r.Code, r.Body.String())
+	}
+
+	// F3: content_report + mine filter.
 	rCR := do("POST", "/forum/api/v1/threads", "dev:asha", `{"type":"content_report","run":"run1","title":"Typo","body":"Slide 3","subject":{"type":"item","ref":"lec-03"}}`, nil)
 	if rCR.Code != 201 {
 		t.Fatalf("F3 content_report: %d %s", rCR.Code, rCR.Body.String())
+	}
+	if r := do("GET", "/forum/api/v1/threads?mine=true&type=content_report", "dev:asha", "", nil); r.Code != 200 || len(jmap(r)["items"].([]any)) != 1 {
+		t.Fatalf("F3 mine filter failed: %d %s", r.Code, r.Body.String())
 	}
 
 	// F4: Suspended user grievance + internal reply isolation + events hidden from complainant.
@@ -339,20 +385,28 @@ func TestForumEndToEndLive(t *testing.T) {
 		t.Fatalf("F4 events leaked to complainant: %d", r.Code)
 	}
 
-	// F5: staff_note audience isolation.
-	rNote := do("POST", "/forum/api/v1/threads", "dev:admin", `{"type":"staff_note","audience":"admins","title":"Admin only","body":"Sensitive"}`, nil)
+	// F5: staff_note picked UUID audience + 5-min edit + non-staff warning.
+	rNote := do("POST", "/forum/api/v1/threads", "dev:mod", fmt.Sprintf(`{"type":"staff_note","run":"run1","audience":["%s","%s"],"title":"Staff only","body":"Sensitive"}`, mod2ID, privID), nil)
 	if rNote.Code != 201 {
-		t.Fatalf("F5 admin staff_note: %d %s", rNote.Code, rNote.Body.String())
+		t.Fatalf("F5 staff_note: %d %s", rNote.Code, rNote.Body.String())
 	}
-	noteID := jmap(rNote)["id"].(string)
-	if r := do("GET", "/forum/api/v1/threads/"+noteID, "dev:mod", "", nil); r.Code != 404 {
-		t.Fatalf("F5 admins staff_note leaked to mod: %d", r.Code)
+	noteMap := jmap(rNote)
+	noteID := noteMap["id"].(string)
+	if ws, _ := noteMap["warnings"].([]any); len(ws) != 1 {
+		t.Fatalf("F5 expected 1 warning for non-staff audience member, got %v", noteMap["warnings"])
 	}
-	if r := do("GET", "/forum/api/v1/threads/"+noteID, "dev:admin", "", nil); r.Code != 200 {
-		t.Fatalf("F5 admin cannot read own staff_note: %d", r.Code)
+	if r := do("GET", "/forum/api/v1/threads/"+noteID, "dev:mod2", "", nil); r.Code != 200 {
+		t.Fatalf("F5 mod2 should read picked staff_note: %d %s", r.Code, r.Body.String())
+	}
+	if r := do("GET", "/forum/api/v1/threads/"+noteID, "dev:asha", "", nil); r.Code != 404 {
+		t.Fatalf("F5 staff_note leaked to learner: %d", r.Code)
+	}
+	// Author edits staff_note within 5 minutes.
+	if r := do("PATCH", "/forum/api/v1/threads/"+noteID, "dev:mod", `{"title":"Staff only edited"}`, map[string]string{"If-Match": rNote.Header().Get("ETag")}); r.Code != 200 {
+		t.Fatalf("F5 author edit staff_note within 5m: %d %s", r.Code, r.Body.String())
 	}
 
-	// F6: Attachments + worker scan_status + erasure callback + cleanup purge.
+	// F6: Attachments + worker scan_status + erasure callback (forum_erase_user) + cleanup.
 	sha := strings.Repeat("b", 64)
 	rAtt := do("POST", "/forum/api/v1/threads/"+discID+"/attachments", "dev:asha", `{"name":"diagram.png","content_type":"image/png","size_bytes":256,"sha256":"`+sha+`"}`, nil)
 	if rAtt.Code != 201 {
@@ -362,26 +416,20 @@ func TestForumEndToEndLive(t *testing.T) {
 	if r := do("GET", "/forum/api/v1/attachments/"+attID+"/download", "dev:asha", "", nil); r.Code != 409 {
 		t.Fatalf("F6 pending download expected 409, got %d", r.Code)
 	}
-	// Worker marks attachment clean.
 	if _, err := workerPool.Exec(ctx, `UPDATE attachment SET scan_status = 'clean' WHERE id = $1::uuid`, attID); err != nil {
 		t.Fatalf("F6 worker update scan_status: %v", err)
 	}
 	if r := do("GET", "/forum/api/v1/attachments/"+attID+"/download", "dev:asha", "", nil); r.Code != 200 {
 		t.Fatalf("F6 clean download expected 200, got %d %s", r.Code, r.Body.String())
 	}
-	// Erasure callback runs via ErasurePool (forum_worker role).
 	if r := do("POST", "/forum/api/v1/internal/erasures", cbTok, fmt.Sprintf(`{"user":"%s"}`, raviID), nil); r.Code != 202 {
 		t.Fatalf("F6 erasure callback: %d %s", r.Code, r.Body.String())
 	}
-	// Erased user shows "Deleted user" in thread/reply lookup.
 	rReps := do("GET", "/forum/api/v1/threads/"+discID+"/replies", "dev:asha", "", nil)
 	items := jmap(rReps)["items"].([]any)
 	if len(items) != 1 || items[0].(map[string]any)["author_name"] != "Deleted user" {
 		t.Fatalf("F6 expected Deleted user after erasure, got %s", rReps.Body.String())
 	}
-
-	// Silence unused variable warning.
-	_ = discETag
 
 	// F7: Core outage fails closed (503).
 	mu.Lock()
@@ -390,38 +438,23 @@ func TestForumEndToEndLive(t *testing.T) {
 	if r := do("GET", "/forum/api/v1/threads", "dev:asha", "", nil); r.Code != 503 {
 		t.Fatalf("F7 Core outage expected 503, got %d", r.Code)
 	}
-
 	mu.Lock()
 	coreDown = false
 	mu.Unlock()
 
-	// Verify retention cleanup respects live post_report FK references, then
-	// deletes both report and target thread and purges attachments once both expire.
+	// Retention cleanup using forum_cleanup().
 	if _, err := ownerConn.Exec(ctx, `UPDATE thread_type SET retention_days = 1 WHERE type IN ('discussion', 'post_report')`); err != nil {
 		t.Fatalf("set retention_days: %v", err)
 	}
 	if _, err := ownerConn.Exec(ctx, `UPDATE thread SET status = 'removed' WHERE id = $1::uuid`, discID); err != nil {
 		t.Fatalf("remove discussion: %v", err)
 	}
-	if _, err := ownerConn.Exec(ctx, `UPDATE thread SET closed_at = now() - interval '2 days' WHERE id = $1::uuid`, discID); err != nil {
-		t.Fatalf("age discussion: %v", err)
+	if _, err := ownerConn.Exec(ctx, `UPDATE thread SET closed_at = now() - interval '2 days' WHERE id IN ($1::uuid, $2::uuid)`, discID, rptID); err != nil {
+		t.Fatalf("age threads: %v", err)
 	}
-	// While rptID is still retained, cleanup succeeds without FK error and keeps discID.
-	cleanup := func() (n int, err error) {
-		err = workerPool.QueryRow(ctx, `SELECT forum_cleanup_expired()`).Scan(&n)
-		return n, err
-	}
-	deletedThreads, err := cleanup()
-	if err != nil || deletedThreads != 0 {
-		t.Fatalf("cleanup while report active expected n=0 err=nil, got n=%d err=%v", deletedThreads, err)
-	}
-	// Once the report also expires, cleanup deletes both report & discussion and queues attachment.purge.
-	if _, err := ownerConn.Exec(ctx, `UPDATE thread SET closed_at = now() - interval '2 days' WHERE id = $1::uuid`, rptID); err != nil {
-		t.Fatalf("age report: %v", err)
-	}
-	deletedThreads, err = cleanup()
-	if err != nil || deletedThreads != 2 {
-		t.Fatalf("cleanup expired failed: expected n=2 err=nil, got n=%d err=%v", deletedThreads, err)
+	var deletedThreads int
+	if err := workerPool.QueryRow(ctx, `SELECT forum_cleanup()`).Scan(&deletedThreads); err != nil || deletedThreads != 2 {
+		t.Fatalf("forum_cleanup expected n=2 err=nil, got n=%d err=%v", deletedThreads, err)
 	}
 	var purged string
 	if err := workerPool.QueryRow(ctx, `SELECT string_agg(payload->>'storage_key', ' ') FROM outbox WHERE kind = 'attachment.purge'`).Scan(&purged); err != nil || !strings.Contains(purged, attID) {

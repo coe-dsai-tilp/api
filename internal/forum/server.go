@@ -14,9 +14,15 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
-const permissionNames = "post.read,post.create,post.moderate,report.handle,grievance.handle,content.read,run.write,run.approve,note.create,note.read,note.reply,note.write,user.suspend"
+const permissionNames = "post.read,post.create,post.moderate,report.handle,run.write,content.read,grievance.handle,infraction.record,note.create,note.read"
 
-var allPermissionNames = strings.Split(permissionNames, ",")
+var (
+	allPermissionNames = strings.Split(permissionNames, ",")
+	staffPermissions   = []string{
+		"note.create", "note.read", "run.write", "post.moderate",
+		"report.handle", "grievance.handle", "infraction.record",
+	}
+)
 
 // Server hosts the standalone forum HTTP API. It never reads or writes Core's
 // database: identity and fresh permissions come from Core on every request.
@@ -132,6 +138,11 @@ func (s *Server) Handler(origins []string) http.Handler {
 	s.userRoute(mux, "GET /forum/api/v1/attachments/{id}", false, s.getAttachment)
 	s.userRoute(mux, "GET /forum/api/v1/attachments/{id}/download", false, s.downloadAttachment)
 
+	s.userRoute(mux, "POST /forum/api/v1/infractions", true, s.createInfraction)
+	s.userRoute(mux, "GET /forum/api/v1/infractions", false, s.listInfractions)
+	s.userRoute(mux, "GET /forum/api/v1/infractions/{id}", false, s.getInfraction)
+	s.userRoute(mux, "POST /forum/api/v1/infractions/{id}/overturn", false, s.overturnInfraction)
+
 	// Internal Core -> forum callbacks.
 	s.internalRoute(mux, "POST /forum/api/v1/internal/erasures", s.eraseUser)
 
@@ -232,9 +243,10 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request, _ Tx) erro
 	if state.Caller.Suspended {
 		w.Header().Set("Cache-Control", "private, no-store")
 		return web.WriteJSON(w, http.StatusOK, map[string]any{
-			"create":    []string{"grievance"},
-			"handle":    []string{},
-			"suspended": true,
+			"create":            []string{"grievance"},
+			"handle":            []string{},
+			"infraction_record": false,
+			"suspended":         true,
 		})
 	}
 	run := strings.TrimSpace(r.URL.Query().Get("run"))
@@ -264,7 +276,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request, _ Tx) erro
 		case "grievance":
 			create = append(create, t)
 		case "staff_note":
-			if allowed(state.Grants, "note.write", scope) && allowed(state.Grants, "note.read", scope) {
+			if allowed(state.Grants, "note.create", scope) {
 				create = append(create, t)
 			}
 		}
@@ -281,7 +293,12 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request, _ Tx) erro
 		}
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, map[string]any{"create": create, "handle": handle, "suspended": false})
+	return web.WriteJSON(w, http.StatusOK, map[string]any{
+		"create":            create,
+		"handle":            handle,
+		"infraction_record": allowed(state.Grants, "infraction.record", scope),
+		"suspended":         false,
+	})
 }
 
 func allowed(grants []Grant, permission string, scope *RunScope) bool {
@@ -313,33 +330,66 @@ func allowed(grants []Grant, permission string, scope *RunScope) bool {
 	return false
 }
 
-func isHandler(grants []Grant, typ string, audience *string, scope *RunScope) bool {
-	switch typ {
+func isStaff(grants []Grant, scope *RunScope) bool {
+	for _, g := range grants {
+		isStaffPerm := false
+		for _, p := range staffPermissions {
+			if g.Permission == p {
+				isStaffPerm = true
+				break
+			}
+		}
+		if !isStaffPerm {
+			continue
+		}
+		if scope == nil || allowed(grants, g.Permission, scope) {
+			return true
+		}
+	}
+	return false
+}
+
+// isThreadHandler mirrors pgdb's forum_is_handler(t), including self-exclusion
+// for post_report/grievance authors, excluded_id, and active staff check on notes.
+func isThreadHandler(grants []Grant, userID string, th ThreadRecord) bool {
+	if th.ExcludedID != nil && *th.ExcludedID == userID {
+		return false
+	}
+	scope := scopeFor(th.RunID, th.CourseID, th.OrgID)
+	switch th.Type {
 	case "discussion":
 		return allowed(grants, "post.moderate", scope)
 	case "post_report":
-		return allowed(grants, "report.handle", scope)
+		return th.AuthorID != userID && allowed(grants, "report.handle", scope)
 	case "content_report":
 		return allowed(grants, "run.write", scope)
 	case "grievance":
-		return allowed(grants, "grievance.handle", scope)
+		return th.AuthorID != userID && allowed(grants, "grievance.handle", scope)
 	case "staff_note":
-		if audience == nil || !allowed(grants, "note.read", scope) {
-			return false
-		}
-		switch *audience {
-		case "authors":
-			return true
-		case "moderators":
-			return allowed(grants, "run.approve", scope)
-		case "admins":
-			return allowed(grants, "user.suspend", scope)
-		default:
-			return false
-		}
+		return th.AuthorID == userID && isStaff(grants, scope)
 	default:
 		return false
 	}
+}
+
+func narrowRunsForCaller(grants []Grant) (narrow bool, runIDs []string) {
+	seen := map[string]bool{}
+	for _, g := range grants {
+		switch g.Permission {
+		case "post.read", "post.moderate", "report.handle", "run.write", "grievance.handle", "note.read", "infraction.record":
+		default:
+			continue
+		}
+		if g.ScopeType != "run" || g.ScopeID == nil {
+			return false, nil
+		}
+		id := strings.ToLower(*g.ScopeID)
+		if !seen[id] {
+			seen[id] = true
+			runIDs = append(runIDs, id)
+		}
+	}
+	return true, runIDs
 }
 
 func coreProblem(err error) error {
