@@ -271,16 +271,35 @@ func TestForumEndToEndLive(t *testing.T) {
 		t.Fatalf("F1 DB idempotency replay failed: %d %s", rReplay.Code, rReplay.Body.String())
 	}
 
-	// Failed request frees the idempotency key so caller can retry.
+	// 4xx (validation) response is cached and replayed for the same key/body (matching Core's contract).
 	failKey := "99999999-9999-4999-8999-999999999992"
-	if r := do("POST", "/forum/api/v1/threads", "dev:asha", `{"type":"post_report","run":"run1","reason":"abuse","title":"Bad","body":"Spam","target":{"kind":"thread","id":"99999999-9999-4999-8999-000000000000"}}`, map[string]string{"Idempotency-Key": failKey}); r.Code != 422 {
+	badReportBody := `{"type":"post_report","run":"run1","reason":"abuse","title":"Bad","body":"Spam","target":{"kind":"thread","id":"99999999-9999-4999-8999-000000000000"}}`
+	if r := do("POST", "/forum/api/v1/threads", "dev:asha", badReportBody, map[string]string{"Idempotency-Key": failKey}); r.Code != 422 {
 		t.Fatalf("F1 bad report expected 422, got %d %s", r.Code, r.Body.String())
 	}
+	if r := do("POST", "/forum/api/v1/threads", "dev:asha", badReportBody, map[string]string{"Idempotency-Key": failKey}); r.Code != 422 {
+		t.Fatalf("F1 replayed 422 expected 422, got %d %s", r.Code, r.Body.String())
+	}
+	// Expired idempotency key can be reclaimed and reused.
+	if _, err := ownerConn.Exec(ctx, `UPDATE idempotency_key SET expires_at = now() - interval '1 hour' WHERE key = $1::uuid`, failKey); err != nil {
+		t.Fatalf("expire idempotency key: %v", err)
+	}
+	if r := do("POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"run1","title":"Reclaimed","body":"Works after expiry"}`, map[string]string{"Idempotency-Key": failKey}); r.Code != 201 {
+		t.Fatalf("F1 expired idempotency key reclaim expected 201, got %d %s", r.Code, r.Body.String())
+	}
+	// Reusing an active key with a different payload returns 422 idempotency-key-reuse.
+	if r := do("POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"run1","title":"Different","body":"Mismatch"}`, map[string]string{"Idempotency-Key": failKey}); r.Code != 422 || !strings.Contains(r.Body.String(), "idempotency-key-reuse") {
+		t.Fatalf("F1 idempotency reuse mismatch expected 422 idempotency-key-reuse, got %d %s", r.Code, r.Body.String())
+	}
 
-	// Search finds the discussion (including short code run filter).
-	rSearch := do("POST", "/forum/api/v1/threads/search", "dev:ravi", `{"q":"PostgreSQL","run":"run1"}`, nil)
-	if rSearch.Code != 200 || len(jmap(rSearch)["items"].([]any)) != 1 {
+	// Search finds the discussion (including short code run filter, status in, author, sort, and can flags).
+	rSearch := do("POST", "/forum/api/v1/threads/search", "dev:ravi", `{"q":"PostgreSQL","run":"run1","status":{"in":["open","locked"]},"org":"`+orgID+`","course":"`+crsID+`","sort":"-created_at"}`, nil)
+	searchItems := jmap(rSearch)["items"].([]any)
+	if rSearch.Code != 200 || len(searchItems) != 1 {
 		t.Fatalf("F1 search failed: %d %s", rSearch.Code, rSearch.Body.String())
+	}
+	if can, _ := searchItems[0].(map[string]any)["can"].(map[string]any); can == nil || can["reply"] != true {
+		t.Fatalf("F1 expected can.reply=true on search result, got %v", searchItems[0])
 	}
 
 	// Reply by Ravi + edit by Ravi with ETag.
@@ -352,9 +371,17 @@ func TestForumEndToEndLive(t *testing.T) {
 		t.Fatalf("F2 mod overturn infraction: %d %s", r.Code, r.Body.String())
 	}
 
-	// Mod2 resolves report with resolution.
-	if r := do("POST", "/forum/api/v1/threads/"+rptID+"/status", "dev:mod2", `{"status":"resolved","resolution":"Reviewed"}`, map[string]string{"If-Match": rRptMod2.Header().Get("ETag")}); r.Code != 200 {
-		t.Fatalf("F2 mod2 resolve report: %d %s", r.Code, r.Body.String())
+	// Mod2 resolves report with resolution, after checking assign event names.
+	if r := do("POST", "/forum/api/v1/threads/"+rptID+"/assign", "dev:mod2", fmt.Sprintf(`{"assignee":"%s"}`, mod2ID), map[string]string{"If-Match": rRptMod2.Header().Get("ETag")}); r.Code != 200 {
+		t.Fatalf("F2 mod2 assign self: %d %s", r.Code, r.Body.String())
+	} else {
+		rEv := do("GET", "/forum/api/v1/threads/"+rptID+"/events", "dev:mod2", "", nil)
+		if rEv.Code != 200 || !strings.Contains(rEv.Body.String(), `"Mod2"`) {
+			t.Fatalf("F2 events should resolve assignee name in detail: %d %s", rEv.Code, rEv.Body.String())
+		}
+		if r := do("POST", "/forum/api/v1/threads/"+rptID+"/status", "dev:mod2", `{"status":"resolved","resolution":"Reviewed"}`, map[string]string{"If-Match": r.Header().Get("ETag")}); r.Code != 200 {
+			t.Fatalf("F2 mod2 resolve report: %d %s", r.Code, r.Body.String())
+		}
 	}
 
 	// F3: content_report + mine filter.
@@ -369,9 +396,18 @@ func TestForumEndToEndLive(t *testing.T) {
 	// F4: Suspended user grievance + internal reply isolation + events hidden from complainant.
 	rGrv := do("POST", "/forum/api/v1/threads", "dev:suspended", `{"type":"grievance","title":"Appeal","body":"Please review"}`, nil)
 	if rGrv.Code != 201 {
-		t.Fatalf("F4 suspended grievance: %d %s", rGrv.Code, rGrv.Body.String())
+		t.Fatalf("F4 suspended grievance: %d %s", rGrv.Code, r.Body.String())
 	}
 	grvID := jmap(rGrv)["id"].(string)
+	if r := do("GET", "/forum/api/v1/threads?type=grievance&mine=true", "dev:suspended", "", nil); r.Code != 200 || len(jmap(r)["items"].([]any)) != 1 {
+		t.Fatalf("F4 suspended own grievance list expected 1 item, got %d %s", r.Code, r.Body.String())
+	}
+	if r := do("GET", "/forum/api/v1/threads", "dev:suspended", "", nil); r.Code != 403 {
+		t.Fatalf("F4 suspended general list expected 403, got %d", r.Code)
+	}
+	if r := do("POST", "/forum/api/v1/threads/search", "dev:suspended", `{"type":"post_report","mine":true}`, nil); r.Code != 403 {
+		t.Fatalf("F4 suspended report search expected 403, got %d", r.Code)
+	}
 	if r := do("POST", "/forum/api/v1/threads", "dev:suspended", `{"type":"discussion","run":"run1","title":"No","body":"Blocked"}`, nil); r.Code != 403 {
 		t.Fatalf("F4 suspended discussion expected 403, got %d", r.Code)
 	}
@@ -429,6 +465,9 @@ func TestForumEndToEndLive(t *testing.T) {
 	items := jmap(rReps)["items"].([]any)
 	if len(items) != 1 || items[0].(map[string]any)["author_name"] != "Deleted user" {
 		t.Fatalf("F6 expected Deleted user after erasure, got %s", rReps.Body.String())
+	}
+	if etag, _ := items[0].(map[string]any)["etag"].(string); etag == "" {
+		t.Fatalf("F6 expected per-reply etag in replies list, got %s", rReps.Body.String())
 	}
 
 	// F7: Core outage fails closed (503).

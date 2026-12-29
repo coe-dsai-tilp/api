@@ -2,9 +2,11 @@ package forum
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -29,12 +31,73 @@ type createThreadRequest struct {
 	} `json:"target"`
 }
 
+// TimeRange accepts ISO 8601 / RFC3339 lower and upper bounds in POST /threads/search.
+type TimeRange struct {
+	From *string `json:"from"`
+	To   *string `json:"to"`
+}
+
+// StatusFilter accepts either a JSON string ("open") or {"in": ["open","in_progress"]}
+// or a JSON array (["open","in_progress"]) in POST /threads/search.
+type StatusFilter []string
+
+func (sf *StatusFilter) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*sf = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var single string
+		if err := json.Unmarshal(data, &single); err != nil {
+			return err
+		}
+		if s := strings.TrimSpace(single); s != "" {
+			*sf = StatusFilter{s}
+		}
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `[`) {
+		var list []string
+		if err := json.Unmarshal(data, &list); err != nil {
+			return err
+		}
+		*sf = cleanStatusList(list)
+		return nil
+	}
+	var obj struct {
+		In []string `json:"in"`
+	}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	*sf = cleanStatusList(obj.In)
+	return nil
+}
+
+func cleanStatusList(raw []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
 var (
 	validSubjectTypes = map[string]bool{
 		"run": true, "item": true, "course": true, "user": true, "enrolment": true,
 	}
 	validReasons = map[string]bool{
 		"abuse": true, "copyright": true, "privacy": true, "other": true,
+	}
+	validSorts = map[string]bool{
+		"": true, "-last_activity_at": true, "due_at": true, "-created_at": true,
 	}
 	typeStatuses = map[string]map[string]bool{
 		"discussion":     {"open": true, "locked": true, "hidden": true, "removed": true},
@@ -44,6 +107,60 @@ var (
 		"staff_note":     {"open": true, "closed": true},
 	}
 )
+
+func threadViewForCaller(th ThreadRecord, state requestState) ThreadView {
+	v := th.view()
+	uid := state.Caller.ID
+	mine := th.AuthorID == uid
+	scope := scopeFor(th.RunID, th.CourseID, th.OrgID)
+	handler := isThreadHandler(state.Grants, uid, th)
+	live := th.Status == "open" || th.Status == "in_progress"
+	if state.Caller.Suspended {
+		isOwnGrv := th.Type == "grievance" && mine
+		v.Can = &ThreadCan{
+			Reply:    isOwnGrv && live,
+			Edit:     false,
+			Withdraw: isOwnGrv && live,
+			Handle:   false,
+		}
+		return v
+	}
+	var canReply bool
+	if live {
+		switch th.Type {
+		case "discussion":
+			canReply = allowed(state.Grants, "post.create", scope) || allowed(state.Grants, "post.moderate", scope)
+		case "staff_note":
+			inAud := false
+			for _, a := range th.Audience {
+				if a == uid {
+					inAud = true
+					break
+				}
+			}
+			canReply = (mine || inAud) && isStaff(state.Grants, scope)
+		default:
+			canReply = true
+		}
+	}
+	canEdit := false
+	if mine && th.Status == "open" {
+		switch th.Type {
+		case "discussion":
+			canEdit = allowed(state.Grants, "post.create", scope)
+		case "staff_note":
+			canEdit = isStaff(state.Grants, scope) && time.Since(th.CreatedAt) < 5*time.Minute
+		}
+	}
+	canWithdraw := mine && live && (th.Type == "post_report" || th.Type == "content_report" || th.Type == "grievance")
+	v.Can = &ThreadCan{
+		Reply:    canReply,
+		Edit:     canEdit,
+		Withdraw: canWithdraw,
+		Handle:   handler,
+	}
+	return v
+}
 
 func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) error {
 	var req createThreadRequest
@@ -230,7 +347,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 			out.ReportedPost = rp
 		}
 	}
-	view := out.view()
+	view := threadViewForCaller(out, state)
 	if out.Type == "staff_note" && scope != nil {
 		view.Warnings = s.audienceWarnings(r.Context(), cleanAudience, scope)
 	}
@@ -251,15 +368,35 @@ func (s *Server) audienceWarnings(ctx context.Context, audience []string, scope 
 	if !ok {
 		return nil
 	}
-	active := map[string]bool{}
+	wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var (
+		mu     sync.Mutex
+		wg     sync.WaitGroup
+		failed bool
+		active = map[string]bool{}
+	)
 	for _, perm := range staffPermissions {
-		holders, err := hl.PermissionHolders(ctx, perm, &scope.Run.ID, &scope.Course.ID, &scope.Org.ID)
-		if err != nil {
-			return nil
-		}
-		for _, id := range holders {
-			active[strings.ToLower(id)] = true
-		}
+		wg.Add(1)
+		go func(p string) {
+			defer wg.Done()
+			holders, err := hl.PermissionHolders(wctx, p, &scope.Run.ID, &scope.Course.ID, &scope.Org.ID)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				failed = true
+				return
+			}
+			for _, id := range holders {
+				active[strings.ToLower(id)] = true
+			}
+		}(perm)
+	}
+	wg.Wait()
+	if failed {
+		s.logger().WarnContext(ctx, "staff_note audience warning lookup skipped due to Core error", "request_id", web.RequestID(ctx))
+		return nil
 	}
 	var warnings []string
 	for _, id := range audience {
@@ -288,6 +425,10 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request, tx Tx) error 
 	if err != nil {
 		return err
 	}
+	state := callerState(r.Context())
+	if state.Caller.Suspended && (out.Type != "grievance" || out.AuthorID != state.Caller.ID) {
+		return web.Problem(web.UserSuspended, "Suspended users may only view their own grievances.")
+	}
 	if out.Type == "post_report" {
 		if rp, rerr := tx.GetReportedPost(r.Context(), out.ID); rerr == nil {
 			out.ReportedPost = rp
@@ -296,85 +437,266 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request, tx Tx) error 
 	s.hydrateThreadNames(r.Context(), tx, &out)
 	w.Header().Set("ETag", web.ETag(out.ID, out.UpdatedAt))
 	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, out.view())
+	return web.WriteJSON(w, http.StatusOK, threadViewForCaller(out, state))
+}
+
+func parseOptTime(raw, field string) (*time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		t, err = time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return nil, web.InvalidField(field, "Must be an RFC 3339 timestamp.")
+		}
+	}
+	return &t, nil
+}
+
+func parseTimeRange(tr *TimeRange, field string) (from, to *time.Time, err error) {
+	if tr == nil {
+		return nil, nil, nil
+	}
+	if tr.From != nil {
+		from, err = parseOptTime(*tr.From, field+"/from")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if tr.To != nil {
+		to, err = parseOptTime(*tr.To, field+"/to")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return from, to, nil
+}
+
+type threadQueryInput struct {
+	Type             string
+	Run              string
+	Course           string
+	Org              string
+	Statuses         []string
+	Author           string
+	Assignee         string
+	Query            string
+	Mine             bool
+	AssignedToMe     bool
+	Overdue          bool
+	CreatedFrom      *time.Time
+	CreatedTo        *time.Time
+	DueFrom          *time.Time
+	DueTo            *time.Time
+	LastActivityFrom *time.Time
+	LastActivityTo   *time.Time
+	Sort             string
 }
 
 func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, tx Tx) error {
 	q := r.URL.Query()
 	typ := strings.TrimSpace(q.Get("type"))
 	run := strings.TrimSpace(q.Get("run"))
-	status := strings.TrimSpace(q.Get("status"))
+	course := strings.TrimSpace(q.Get("course"))
+	org := strings.TrimSpace(q.Get("org"))
+	author := strings.TrimSpace(q.Get("author"))
+	assignee := strings.TrimSpace(q.Get("assignee"))
 	query := strings.TrimSpace(q.Get("q"))
+	sortBy := strings.TrimSpace(q.Get("sort"))
+	var statuses []string
+	if raw := strings.TrimSpace(q.Get("status")); raw != "" {
+		statuses = cleanStatusList(strings.Split(raw, ","))
+	}
 	mine := q.Get("mine") == "1" || strings.EqualFold(q.Get("mine"), "true")
 	assignedToMe := q.Get("assigned_to_me") == "1" || strings.EqualFold(q.Get("assigned_to_me"), "true")
 	overdue := q.Get("overdue") == "1" || strings.EqualFold(q.Get("overdue"), "true")
+
+	cf, err := parseOptTime(q.Get("created_from"), "?created_from")
+	if err != nil {
+		return err
+	}
+	ct, err := parseOptTime(q.Get("created_to"), "?created_to")
+	if err != nil {
+		return err
+	}
+	df, err := parseOptTime(q.Get("due_from"), "?due_from")
+	if err != nil {
+		return err
+	}
+	dt, err := parseOptTime(q.Get("due_to"), "?due_to")
+	if err != nil {
+		return err
+	}
+	lf, err := parseOptTime(q.Get("last_activity_from"), "?last_activity_from")
+	if err != nil {
+		return err
+	}
+	lt, err := parseOptTime(q.Get("last_activity_to"), "?last_activity_to")
+	if err != nil {
+		return err
+	}
+
 	state := callerState(r.Context())
-	bind := fmt.Sprintf("GET /forum/api/v1/threads:%s:%s:%s:%s:%s:%t:%t:%t", state.Caller.ID, typ, run, status, query, mine, assignedToMe, overdue)
+	bind := fmt.Sprintf("GET /forum/api/v1/threads:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%t:%t:%t",
+		state.Caller.ID, typ, run, course, org, strings.Join(statuses, ","), author, assignee, query, sortBy, mine, assignedToMe, overdue)
 	pg, err := s.pager().Parse(r, bind, web.HardCeiling)
 	if err != nil {
 		return err
 	}
-	return s.queryThreads(w, r, tx, pg, typ, run, status, query, mine, assignedToMe, overdue)
+	return s.queryThreads(w, r, tx, pg, threadQueryInput{
+		Type: typ, Run: run, Course: course, Org: org, Statuses: statuses,
+		Author: author, Assignee: assignee, Query: query,
+		Mine: mine, AssignedToMe: assignedToMe, Overdue: overdue,
+		CreatedFrom: cf, CreatedTo: ct, DueFrom: df, DueTo: dt,
+		LastActivityFrom: lf, LastActivityTo: lt, Sort: sortBy,
+	})
 }
 
 func (s *Server) searchThreads(w http.ResponseWriter, r *http.Request, tx Tx) error {
 	var body struct {
-		Type         string  `json:"type"`
-		Run          string  `json:"run"`
-		Status       string  `json:"status"`
-		Query        string  `json:"q"`
-		Mine         bool    `json:"mine"`
-		AssignedToMe bool    `json:"assigned_to_me"`
-		Overdue      bool    `json:"overdue"`
-		Limit        *int    `json:"limit"`
-		Cursor       *string `json:"cursor"`
+		Type           string       `json:"type"`
+		Run            string       `json:"run"`
+		Course         string       `json:"course"`
+		Org            string       `json:"org"`
+		Status         StatusFilter `json:"status"`
+		Author         string       `json:"author"`
+		Assignee       string       `json:"assignee"`
+		Query          string       `json:"q"`
+		Mine           bool         `json:"mine"`
+		AssignedToMe   bool         `json:"assigned_to_me"`
+		Overdue        bool         `json:"overdue"`
+		CreatedAt      *TimeRange   `json:"created_at"`
+		DueAt          *TimeRange   `json:"due_at"`
+		LastActivityAt *TimeRange   `json:"last_activity_at"`
+		Sort           string       `json:"sort"`
+		Limit          *int         `json:"limit"`
+		Cursor         *string      `json:"cursor"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
 	}
 	typ := strings.TrimSpace(body.Type)
 	run := strings.TrimSpace(body.Run)
-	status := strings.TrimSpace(body.Status)
+	course := strings.TrimSpace(body.Course)
+	org := strings.TrimSpace(body.Org)
+	author := strings.TrimSpace(body.Author)
+	assignee := strings.TrimSpace(body.Assignee)
 	query := strings.TrimSpace(body.Query)
+	sortBy := strings.TrimSpace(body.Sort)
+
+	cf, ct, err := parseTimeRange(body.CreatedAt, "/created_at")
+	if err != nil {
+		return err
+	}
+	df, dt, err := parseTimeRange(body.DueAt, "/due_at")
+	if err != nil {
+		return err
+	}
+	lf, lt, err := parseTimeRange(body.LastActivityAt, "/last_activity_at")
+	if err != nil {
+		return err
+	}
+
 	state := callerState(r.Context())
-	bind := fmt.Sprintf("POST /forum/api/v1/threads/search:%s:%s:%s:%s:%s:%t:%t:%t", state.Caller.ID, typ, run, status, query, body.Mine, body.AssignedToMe, body.Overdue)
+	bind := fmt.Sprintf("POST /forum/api/v1/threads/search:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%t:%t:%t",
+		state.Caller.ID, typ, run, course, org, strings.Join(body.Status, ","), author, assignee, query, sortBy, body.Mine, body.AssignedToMe, body.Overdue)
 	pg, err := s.pager().ParseBody(body.Limit, body.Cursor, bind, web.HardCeiling)
 	if err != nil {
 		return err
 	}
-	return s.queryThreads(w, r, tx, pg, typ, run, status, query, body.Mine, body.AssignedToMe, body.Overdue)
+	return s.queryThreads(w, r, tx, pg, threadQueryInput{
+		Type: typ, Run: run, Course: course, Org: org, Statuses: body.Status,
+		Author: author, Assignee: assignee, Query: query,
+		Mine: body.Mine, AssignedToMe: body.AssignedToMe, Overdue: body.Overdue,
+		CreatedFrom: cf, CreatedTo: ct, DueFrom: df, DueTo: dt,
+		LastActivityFrom: lf, LastActivityTo: lt, Sort: sortBy,
+	})
 }
 
-func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg web.Page, typ, run, status, query string, mine, assignedToMe, overdue bool) error {
-	if typ != "" {
-		if _, ok := typeStatuses[typ]; !ok {
+func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg web.Page, in threadQueryInput) error {
+	state := callerState(r.Context())
+	if state.Caller.Suspended {
+		ownGrievancesOnly := in.Type == "grievance" && (in.Mine || strings.EqualFold(in.Author, "me") || strings.EqualFold(in.Author, state.Caller.ID))
+		if !ownGrievancesOnly {
+			return web.Problem(web.UserSuspended, "Suspended users may only list their own grievances.")
+		}
+	}
+	if in.Type != "" {
+		if _, ok := typeStatuses[in.Type]; !ok {
 			return web.InvalidField("?type", "Unknown thread type.")
 		}
 	}
-	if run != "" && !isUUID(run) {
-		found, err := s.Core.RunScope(r.Context(), run, web.RequestID(r.Context()))
+	if !validSorts[in.Sort] {
+		return web.InvalidField("?sort", "Sort must be -last_activity_at, due_at, or -created_at.")
+	}
+	if in.Run != "" && !isUUID(in.Run) {
+		found, err := s.Core.RunScope(r.Context(), in.Run, web.RequestID(r.Context()))
 		if err != nil {
 			return coreProblem(err)
 		}
-		run = found.Run.ID
+		in.Run = found.Run.ID
 	}
-	if utf8.RuneCountInString(query) > 200 {
+	if in.Course != "" && !isUUID(in.Course) {
+		return web.InvalidField("?course", "Course id must be a UUID.")
+	}
+	if in.Org != "" && !isUUID(in.Org) {
+		return web.InvalidField("?org", "Org id must be a UUID.")
+	}
+	authorID := ""
+	switch strings.ToLower(in.Author) {
+	case "":
+	case "me":
+		authorID = state.Caller.ID
+	default:
+		if !isUUID(in.Author) {
+			return web.InvalidField("?author", "Author must be a UUID or 'me'.")
+		}
+		authorID = strings.ToLower(in.Author)
+	}
+	assigneeID := ""
+	unassigned := false
+	switch strings.ToLower(in.Assignee) {
+	case "":
+	case "me":
+		assigneeID = state.Caller.ID
+	case "unassigned", "none", "null":
+		unassigned = true
+	default:
+		if !isUUID(in.Assignee) {
+			return web.InvalidField("?assignee", "Assignee must be a UUID, 'me', or 'unassigned'.")
+		}
+		assigneeID = strings.ToLower(in.Assignee)
+	}
+	if utf8.RuneCountInString(in.Query) > 200 {
 		return web.InvalidField("?q", "Search text must be at most 200 characters.")
 	}
-	state := callerState(r.Context())
 	narrow, visibleRuns := narrowRunsForCaller(state.Grants)
 	f := ThreadFilter{
-		Type:          typ,
-		RunID:         run,
-		Status:        status,
-		Query:         query,
-		Mine:          mine,
-		AssignedToMe:  assignedToMe,
-		Overdue:       overdue,
-		CallerID:      state.Caller.ID,
-		NarrowRuns:    narrow,
-		VisibleRunIDs: visibleRuns,
-		Limit:         pg.Limit + 1,
+		Type:             in.Type,
+		RunID:            in.Run,
+		CourseID:         strings.ToLower(in.Course),
+		OrgID:            strings.ToLower(in.Org),
+		Statuses:         in.Statuses,
+		AuthorID:         authorID,
+		AssigneeID:       assigneeID,
+		Unassigned:       unassigned,
+		Query:            in.Query,
+		Mine:             in.Mine,
+		AssignedToMe:     in.AssignedToMe,
+		Overdue:          in.Overdue,
+		CreatedFrom:      in.CreatedFrom,
+		CreatedTo:        in.CreatedTo,
+		DueFrom:          in.DueFrom,
+		DueTo:            in.DueTo,
+		LastActivityFrom: in.LastActivityFrom,
+		LastActivityTo:   in.LastActivityTo,
+		Sort:             in.Sort,
+		CallerID:         state.Caller.ID,
+		NarrowRuns:       narrow,
+		VisibleRunIDs:    visibleRuns,
+		Limit:            pg.Limit + 1,
 	}
 	if len(pg.After) == 2 {
 		t, err := time.Parse(time.RFC3339Nano, pg.After[0])
@@ -389,7 +711,17 @@ func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg 
 		return err
 	}
 	page := web.Finish(s.pager(), pg, rows, func(it ThreadRecord) []string {
-		return []string{it.LastActivityAt.UTC().Format(time.RFC3339Nano), it.ID}
+		switch f.Sort {
+		case "due_at":
+			if it.DueAt != nil {
+				return []string{it.DueAt.UTC().Format(time.RFC3339Nano), it.ID}
+			}
+			return []string{"", it.ID}
+		case "-created_at":
+			return []string{it.CreatedAt.UTC().Format(time.RFC3339Nano), it.ID}
+		default:
+			return []string{it.LastActivityAt.UTC().Format(time.RFC3339Nano), it.ID}
+		}
 	})
 	names := s.resolveNames(r.Context(), tx, threadUserIDs(page.Items))
 	items := make([]ThreadView, 0, len(page.Items))
@@ -401,7 +733,7 @@ func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg 
 				it.AssigneeName = &cp
 			}
 		}
-		items = append(items, it.view())
+		items = append(items, threadViewForCaller(it, state))
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	return web.WriteJSON(w, http.StatusOK, web.List[ThreadView]{Items: items, NextCursor: page.NextCursor})
@@ -462,7 +794,7 @@ func (s *Server) patchThread(w http.ResponseWriter, r *http.Request, tx Tx) erro
 	s.hydrateThreadNames(r.Context(), tx, &updated)
 	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
 	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, updated.view())
+	return web.WriteJSON(w, http.StatusOK, threadViewForCaller(updated, state))
 }
 
 func (s *Server) setThreadStatus(w http.ResponseWriter, r *http.Request, tx Tx) error {
@@ -537,7 +869,7 @@ func (s *Server) setThreadStatus(w http.ResponseWriter, r *http.Request, tx Tx) 
 	s.hydrateThreadNames(r.Context(), tx, &updated)
 	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
 	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, updated.view())
+	return web.WriteJSON(w, http.StatusOK, threadViewForCaller(updated, state))
 }
 
 func (s *Server) assignThread(w http.ResponseWriter, r *http.Request, tx Tx) error {
@@ -594,7 +926,7 @@ func (s *Server) assignThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 	s.hydrateThreadNames(r.Context(), tx, &updated)
 	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
 	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, updated.view())
+	return web.WriteJSON(w, http.StatusOK, threadViewForCaller(updated, state))
 }
 
 func (s *Server) setParticipants(w http.ResponseWriter, r *http.Request, tx Tx) error {
@@ -655,7 +987,38 @@ func (s *Server) setParticipants(w http.ResponseWriter, r *http.Request, tx Tx) 
 	s.hydrateThreadNames(r.Context(), tx, &updated)
 	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
 	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, updated.view())
+	return web.WriteJSON(w, http.StatusOK, threadViewForCaller(updated, state))
+}
+
+func eventDetailUUIDs(detail json.RawMessage) []string {
+	if len(detail) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(detail, &m); err != nil {
+		return nil
+	}
+	var ids []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			if isUUID(x) {
+				ids = append(ids, strings.ToLower(x))
+			}
+		case []any:
+			for _, it := range x {
+				walk(it)
+			}
+		}
+	}
+	if v, ok := m["from"]; ok {
+		walk(v)
+	}
+	if v, ok := m["to"]; ok {
+		walk(v)
+	}
+	return ids
 }
 
 func (s *Server) threadEvents(w http.ResponseWriter, r *http.Request, tx Tx) error {
@@ -663,11 +1026,14 @@ func (s *Server) threadEvents(w http.ResponseWriter, r *http.Request, tx Tx) err
 	if !isThreadIdent(ident) {
 		return web.Problem(web.NotFound, "No such thread.")
 	}
+	state := callerState(r.Context())
+	if state.Caller.Suspended {
+		return web.Problem(web.UserSuspended, "Suspended users may not read thread events.")
+	}
 	th, err := tx.GetThread(r.Context(), ident)
 	if err != nil {
 		return err
 	}
-	state := callerState(r.Context())
 	if !isThreadHandler(state.Grants, state.Caller.ID, th) {
 		return web.Problem(web.Forbidden, "Only a handler may read thread events.")
 	}
@@ -692,21 +1058,36 @@ func (s *Server) threadEvents(w http.ResponseWriter, r *http.Request, tx Tx) err
 		return []string{e.At.UTC().Format(time.RFC3339Nano), e.ID}
 	})
 	var ids []string
-	for _, e := range page.Items {
+	detailIDs := make([][]string, len(page.Items))
+	for i, e := range page.Items {
 		if e.ActorID != nil {
 			ids = append(ids, *e.ActorID)
 		}
+		detailIDs[i] = eventDetailUUIDs(e.Detail)
+		ids = append(ids, detailIDs[i]...)
 	}
 	names := s.resolveNames(r.Context(), tx, ids)
 	items := make([]EventView, 0, len(page.Items))
-	for _, e := range page.Items {
+	for i, e := range page.Items {
 		if e.ActorID != nil {
 			if n, ok := names[*e.ActorID]; ok {
 				cp := n
 				e.ActorName = &cp
 			}
 		}
-		items = append(items, e.view())
+		ev := e.view()
+		if len(detailIDs[i]) > 0 {
+			evNames := map[string]string{}
+			for _, id := range detailIDs[i] {
+				if n, ok := names[id]; ok {
+					evNames[id] = n
+				}
+			}
+			if len(evNames) > 0 {
+				ev.Names = evNames
+			}
+		}
+		items = append(items, ev)
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	return web.WriteJSON(w, http.StatusOK, web.List[EventView]{Items: items, NextCursor: page.NextCursor})

@@ -260,16 +260,57 @@ func (t *memTx) ListThreads(_ context.Context, f ThreadFilter) ([]ThreadRecord, 
 		if f.RunID != "" && (th.RunID == nil || *th.RunID != f.RunID) {
 			continue
 		}
-		if f.Status != "" && th.Status != f.Status {
+		if f.CourseID != "" && (th.CourseID == nil || *th.CourseID != f.CourseID) {
 			continue
 		}
-		if f.Mine && th.AuthorID != f.CallerID {
+		if f.OrgID != "" && (th.OrgID == nil || *th.OrgID != f.OrgID) {
 			continue
 		}
-		if f.AssignedToMe && (th.AssigneeID == nil || *th.AssigneeID != f.CallerID) {
+		if len(f.Statuses) > 0 {
+			ok := false
+			for _, s := range f.Statuses {
+				if th.Status == s {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+		} else if f.Status != "" && th.Status != f.Status {
+			continue
+		}
+		if f.AuthorID != "" && th.AuthorID != f.AuthorID {
+			continue
+		} else if f.Mine && th.AuthorID != f.CallerID {
+			continue
+		}
+		if f.Unassigned && th.AssigneeID != nil {
+			continue
+		} else if f.AssigneeID != "" && (th.AssigneeID == nil || *th.AssigneeID != f.AssigneeID) {
+			continue
+		} else if f.AssignedToMe && (th.AssigneeID == nil || *th.AssigneeID != f.CallerID) {
 			continue
 		}
 		if f.Overdue && (th.ClosedAt != nil || th.DueAt == nil || !th.DueAt.Before(time.Now())) {
+			continue
+		}
+		if f.CreatedFrom != nil && th.CreatedAt.Before(*f.CreatedFrom) {
+			continue
+		}
+		if f.CreatedTo != nil && th.CreatedAt.After(*f.CreatedTo) {
+			continue
+		}
+		if f.DueFrom != nil && (th.DueAt == nil || th.DueAt.Before(*f.DueFrom)) {
+			continue
+		}
+		if f.DueTo != nil && (th.DueAt == nil || th.DueAt.After(*f.DueTo)) {
+			continue
+		}
+		if f.LastActivityFrom != nil && th.LastActivityAt.Before(*f.LastActivityFrom) {
+			continue
+		}
+		if f.LastActivityTo != nil && th.LastActivityAt.After(*f.LastActivityTo) {
 			continue
 		}
 		if f.Query != "" && !strings.Contains(strings.ToLower(th.Title+" "+th.Body), strings.ToLower(f.Query)) {
@@ -669,6 +710,22 @@ func TestAuthBoundaryAndOutageFailClosed(t *testing.T) {
 	body := decodeMap(t, r)
 	if body["suspended"] != true {
 		t.Fatalf("expected suspended=true, got %v", body)
+	}
+	// Suspended user: general list/search refused (403); own grievances list allowed (200).
+	if r := doReq(h, "GET", "/forum/api/v1/threads", "dev:suspended", "", nil); r.Code != 403 {
+		t.Fatalf("suspended general list expected 403, got %d %s", r.Code, r.Body.String())
+	}
+	if r := doReq(h, "POST", "/forum/api/v1/threads/search", "dev:suspended", `{"type":"discussion"}`, nil); r.Code != 403 {
+		t.Fatalf("suspended discussion search expected 403, got %d %s", r.Code, r.Body.String())
+	}
+	if r := doReq(h, "GET", "/forum/api/v1/threads?type=grievance&mine=true", "dev:suspended", "", nil); r.Code != 200 {
+		t.Fatalf("suspended own grievance list expected 200, got %d %s", r.Code, r.Body.String())
+	}
+	if r := doReq(h, "GET", "/forum/api/v1/infractions", "dev:suspended", "", nil); r.Code != 403 {
+		t.Fatalf("suspended unfiltered infractions list expected 403, got %d", r.Code)
+	}
+	if r := doReq(h, "GET", "/forum/api/v1/infractions?user=77777777-7777-4777-8777-777777777777", "dev:suspended", "", nil); r.Code != 200 {
+		t.Fatalf("suspended own infractions list expected 200, got %d %s", r.Code, r.Body.String())
 	}
 	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:suspended", `{"type":"discussion","run":"cs101","title":"Hi","body":"Body"}`, nil); r.Code != 403 {
 		t.Fatalf("suspended creating discussion: %d", r.Code)

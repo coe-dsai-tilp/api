@@ -154,9 +154,10 @@ func run(log *slog.Logger) error {
 		}
 	}
 
-	var idemStore forum.IdempotencyStore = forum.NewMemoryIdempotencyStore()
-	if os.Getenv("FORUM_DB_IDEMPOTENCY") == "1" {
-		idemStore = forum.NewPGIdempotencyStore(pool)
+	var idemStore forum.IdempotencyStore = forum.NewPGIdempotencyStore(pool)
+	if os.Getenv("FORUM_DB_IDEMPOTENCY") == "0" {
+		log.Warn("FORUM_DB_IDEMPOTENCY=0: using in-memory idempotency store (not safe across restarts or replicas)")
+		idemStore = forum.NewMemoryIdempotencyStore()
 	}
 
 	handler := (&forum.Server{

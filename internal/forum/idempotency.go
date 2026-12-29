@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coe-dsai-tilp/api/internal/web"
@@ -18,12 +19,33 @@ import (
 
 const (
 	// IdempotencyHeader matches Core's retry header name.
-	IdempotencyHeader = "Idempotency-Key"
-	idempotencyTTL    = 24 * time.Hour
-	maxIdemEntries    = 10000
+	IdempotencyHeader  = "Idempotency-Key"
+	idempotencyTTL     = 24 * time.Hour
+	maxIdemEntries     = 10000
+	defaultIdemLimit   = time.Minute
+	idemFinishLimit    = 30 * time.Second
 )
 
 var replayHeaders = []string{"Content-Type", "Location", "ETag", "Retry-After", "Cache-Control"}
+
+type savedFlagKey struct{}
+
+func trackSaved(ctx context.Context) context.Context {
+	return context.WithValue(ctx, savedFlagKey{}, &atomic.Bool{})
+}
+
+func markSaved(ctx context.Context) {
+	if flag, ok := ctx.Value(savedFlagKey{}).(*atomic.Bool); ok && flag != nil {
+		flag.Store(true)
+	}
+}
+
+func wasSaved(ctx context.Context) bool {
+	if flag, ok := ctx.Value(savedFlagKey{}).(*atomic.Bool); ok && flag != nil {
+		return flag.Load()
+	}
+	return false
+}
 
 // SavedResponse holds a completed response for Idempotency-Key replay.
 type SavedResponse struct {
@@ -33,9 +55,6 @@ type SavedResponse struct {
 }
 
 // IdempotencyStore stores caller-scoped idempotency records for 24 hours.
-// The default MemoryIdempotencyStore is safe for single-process runs and tests;
-// Person A can supply a DB-backed implementation once the migration adds a
-// forum idempotency table.
 type IdempotencyStore interface {
 	Claim(ctx context.Context, scopeKey, requestHash string) (claimed bool, existing *SavedResponse, mismatch bool, inProgress bool, err error)
 	Save(ctx context.Context, scopeKey string, resp SavedResponse) error
@@ -144,7 +163,17 @@ func hashRequest(r *http.Request, body []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// withIdempotency wraps a POST handler with caller-scoped Idempotency-Key rules.
+func idemFinishCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), idemFinishLimit)
+}
+
+// withIdempotency wraps a POST handler with caller-scoped Idempotency-Key rules
+// matching Core's contract:
+//   - Same key + same request: replay stored response (including 4xx).
+//   - Same key + different request: 422 idempotency-key-reuse.
+//   - Same key while in flight: 409 idempotency-in-progress.
+//   - 5xx or unexpected error: release key unless work may have already committed.
+//   - Client disconnects do not cancel the in-flight call once claimed.
 func (s *Server) withIdempotency(callerScope string, w http.ResponseWriter, r *http.Request, next func(http.ResponseWriter, *http.Request) error) error {
 	key := strings.TrimSpace(r.Header.Get(IdempotencyHeader))
 	if key == "" || r.Method != http.MethodPost {
@@ -165,7 +194,12 @@ func (s *Server) withIdempotency(callerScope string, w http.ResponseWriter, r *h
 	scopeKey := callerScope + ":" + strings.ToLower(key)
 	hash := hashRequest(r, raw)
 
-	claimed, existing, mismatch, inProgress, err := store.Claim(r.Context(), scopeKey, hash)
+	// Detach from client cancellation once claimed so keys don't remain stuck in-progress.
+	ctx, cancel := context.WithTimeout(trackSaved(context.WithoutCancel(r.Context())), defaultIdemLimit)
+	defer cancel()
+	r = r.WithContext(ctx)
+
+	claimed, existing, mismatch, inProgress, err := store.Claim(ctx, scopeKey, hash)
 	if err != nil {
 		return err
 	}
@@ -184,12 +218,24 @@ func (s *Server) withIdempotency(callerScope string, w http.ResponseWriter, r *h
 		return nil
 	}
 
+	releaseOrKeep := func() {
+		if wasSaved(ctx) || ctx.Err() != nil {
+			s.logger().WarnContext(ctx, "idempotency: failed call may have saved its work, key kept", "request_id", web.RequestID(ctx))
+			return
+		}
+		fctx, fcancel := idemFinishCtx(ctx)
+		defer fcancel()
+		if err := store.Release(fctx, scopeKey); err != nil {
+			s.logger().ErrorContext(fctx, "idempotency: key not released", "err", err, "request_id", web.RequestID(ctx))
+		}
+	}
+
 	rec := &respRecorder{header: http.Header{}}
 	herr := next(rec, r)
 	if herr != nil {
 		var p *web.Error
 		if !errors.As(herr, &p) {
-			_ = store.Release(r.Context(), scopeKey)
+			releaseOrKeep()
 			return herr
 		}
 		rec = &respRecorder{header: http.Header{}}
@@ -199,7 +245,7 @@ func (s *Server) withIdempotency(callerScope string, w http.ResponseWriter, r *h
 		rec.status = http.StatusOK
 	}
 	if rec.status >= 500 {
-		_ = store.Release(r.Context(), scopeKey)
+		releaseOrKeep()
 	} else {
 		kept := http.Header{}
 		for _, k := range replayHeaders {
@@ -208,11 +254,15 @@ func (s *Server) withIdempotency(callerScope string, w http.ResponseWriter, r *h
 			}
 		}
 		if len(bytes.TrimSpace(rec.body.Bytes())) == 0 || json.Valid(rec.body.Bytes()) {
-			_ = store.Save(r.Context(), scopeKey, SavedResponse{
+			fctx, fcancel := idemFinishCtx(ctx)
+			defer fcancel()
+			if err := store.Save(fctx, scopeKey, SavedResponse{
 				Status:  rec.status,
 				Headers: kept,
 				Body:    rec.body.Bytes(),
-			})
+			}); err != nil {
+				s.logger().ErrorContext(fctx, "idempotency: response not stored", "err", err, "request_id", web.RequestID(ctx))
+			}
 		}
 	}
 	writeSavedResponse(w, SavedResponse{Status: rec.status, Headers: rec.header, Body: rec.body.Bytes()})

@@ -73,6 +73,13 @@ type HolderLister interface {
 	PermissionHolders(ctx context.Context, permission string, runID, courseID, orgID *string) ([]string, error)
 }
 
+// AuthorLookup is an optional DB capability that looks up a thread's author_id
+// by ref so broadcast report/grievance notices never notify the person who filed it.
+// *PGDB satisfies it.
+type AuthorLookup interface {
+	ThreadAuthorByRef(ctx context.Context, ref string) (string, error)
+}
+
 // Config is how much and how often the worker works.
 type Config struct {
 	BatchSize       int
@@ -245,6 +252,13 @@ func (w *Worker) handle(ctx context.Context, m Message) (ended bool, err error) 
 	if a.ExcludedID != nil {
 		seen[strings.ToLower(*a.ExcludedID)] = true
 	}
+	if m.Kind == "thread.created" && (strings.HasPrefix(*m.Ref, "RPT-") || strings.HasPrefix(*m.Ref, "GRV-")) {
+		if al, ok := w.DB.(AuthorLookup); ok {
+			if authorID, err := al.ThreadAuthorByRef(ctx, *m.Ref); err == nil && authorID != "" {
+				seen[strings.ToLower(authorID)] = true
+			}
+		}
+	}
 	var users []string
 	for _, id := range holders {
 		if id = strings.ToLower(id); !seen[id] {
@@ -297,6 +311,16 @@ func (p *PGDB) FanOut(ctx context.Context, m Message, users []string) (first boo
 		return err
 	})
 	return first && err == nil, err
+}
+
+// ThreadAuthorByRef looks up the author_id of a thread by its ref so broadcast
+// report/grievance notices exclude the person who filed it.
+func (p *PGDB) ThreadAuthorByRef(ctx context.Context, ref string) (authorID string, err error) {
+	err = p.Pool.QueryRow(ctx, `SELECT author_id::text FROM thread WHERE ref = $1`, ref).Scan(&authorID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return authorID, err
 }
 
 // Cleanup calls forum_cleanup.

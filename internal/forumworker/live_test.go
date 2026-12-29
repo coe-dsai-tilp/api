@@ -110,10 +110,11 @@ func TestLive(t *testing.T) {
 	due()
 	pass(2)
 	want("no holder", state, "2 rows, 1 sent, 0 failed")
-	core.holders = []string{officer, other, excluded}
+	core.holders = []string{ann, officer, other, excluded}
 	exec(`UPDATE outbox SET payload = payload || jsonb_build_object('excluded_id', $1::text) WHERE user_id IS NULL`, excluded)
 
 	// Two workers have the same message: one set of rows is left.
+	// ann is the thread author and must be excluded from the handler broadcast too.
 	due()
 	first, err := db.Take(ctx, 10)
 	if err != nil || len(first) != 1 {

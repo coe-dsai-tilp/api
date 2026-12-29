@@ -9,6 +9,22 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
+func replyViewForCaller(rep ReplyRecord, th ThreadRecord, state requestState) ReplyView {
+	handler := isThreadHandler(state.Grants, state.Caller.ID, th)
+	v := rep.view()
+	if !handler && rep.Status == "removed" {
+		v.Body = ""
+	}
+	v.ETag = web.ETag(rep.ID, rep.UpdatedAt)
+	inWindow := th.Type != "staff_note" || time.Since(rep.CreatedAt) < 5*time.Minute
+	editableType := th.Type == "discussion" || th.Type == "staff_note"
+	v.Can = &ReplyCan{
+		Edit:     !state.Caller.Suspended && rep.AuthorID == state.Caller.ID && rep.Status == "visible" && th.Status == "open" && editableType && inWindow,
+		Moderate: !state.Caller.Suspended && handler && th.Type != "staff_note" && rep.Status != "removed",
+	}
+	return v
+}
+
 func (s *Server) listReplies(w http.ResponseWriter, r *http.Request, tx Tx) error {
 	ident := r.PathValue("thread")
 	if !isThreadIdent(ident) {
@@ -19,6 +35,9 @@ func (s *Server) listReplies(w http.ResponseWriter, r *http.Request, tx Tx) erro
 		return err
 	}
 	state := callerState(r.Context())
+	if state.Caller.Suspended && (th.Type != "grievance" || th.AuthorID != state.Caller.ID) {
+		return web.Problem(web.UserSuspended, "Suspended users may only read replies on their own grievances.")
+	}
 	bind := "GET /forum/api/v1/threads/" + th.ID + "/replies:" + state.Caller.ID
 	pg, err := s.pager().Parse(r, bind, web.HardCeiling)
 	if err != nil {
@@ -47,7 +66,7 @@ func (s *Server) listReplies(w http.ResponseWriter, r *http.Request, tx Tx) erro
 	items := make([]ReplyView, 0, len(page.Items))
 	for _, rep := range page.Items {
 		rep.AuthorName = names[rep.AuthorID]
-		items = append(items, rep.view())
+		items = append(items, replyViewForCaller(rep, th, state))
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	return web.WriteJSON(w, http.StatusOK, web.List[ReplyView]{Items: items, NextCursor: page.NextCursor})
@@ -74,8 +93,8 @@ func (s *Server) createReply(w http.ResponseWriter, r *http.Request, tx Tx) erro
 		return err
 	}
 	state := callerState(r.Context())
-	if state.Caller.Suspended && (th.Type != "grievance" || body.Internal) {
-		return web.Problem(web.UserSuspended, "Suspended users may only reply to their grievances.")
+	if state.Caller.Suspended && (th.Type != "grievance" || th.AuthorID != state.Caller.ID || body.Internal) {
+		return web.Problem(web.UserSuspended, "Suspended users may only reply to their own grievances.")
 	}
 	if th.Status != "open" && th.Status != "in_progress" {
 		return web.Problem(web.InvalidTransition, "This thread is closed for replies.")
@@ -94,7 +113,7 @@ func (s *Server) createReply(w http.ResponseWriter, r *http.Request, tx Tx) erro
 	w.Header().Set("Location", "/forum/api/v1/replies/"+rep.ID)
 	w.Header().Set("ETag", web.ETag(rep.ID, rep.UpdatedAt))
 	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusCreated, rep.view())
+	return web.WriteJSON(w, http.StatusCreated, replyViewForCaller(rep, th, state))
 }
 
 func (s *Server) patchReply(w http.ResponseWriter, r *http.Request, tx Tx) error {
@@ -126,6 +145,10 @@ func (s *Server) patchReply(w http.ResponseWriter, r *http.Request, tx Tx) error
 	if cur.AuthorID != state.Caller.ID {
 		return web.Problem(web.Forbidden, "Only the reply author may edit a reply.")
 	}
+	th, err := tx.GetThread(r.Context(), cur.ThreadID)
+	if err != nil {
+		return err
+	}
 	updated, err := tx.UpdateReply(r.Context(), cur.ID, body.Body)
 	if err != nil {
 		return err
@@ -133,7 +156,7 @@ func (s *Server) patchReply(w http.ResponseWriter, r *http.Request, tx Tx) error
 	updated.AuthorName = s.resolveNames(r.Context(), tx, []string{updated.AuthorID})[updated.AuthorID]
 	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
 	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, updated.view())
+	return web.WriteJSON(w, http.StatusOK, replyViewForCaller(updated, th, state))
 }
 
 func (s *Server) setReplyStatus(w http.ResponseWriter, r *http.Request, tx Tx) error {
@@ -179,5 +202,5 @@ func (s *Server) setReplyStatus(w http.ResponseWriter, r *http.Request, tx Tx) e
 	updated.AuthorName = s.resolveNames(r.Context(), tx, []string{updated.AuthorID})[updated.AuthorID]
 	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
 	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, updated.view())
+	return web.WriteJSON(w, http.StatusOK, replyViewForCaller(updated, th, state))
 }

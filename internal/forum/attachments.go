@@ -293,8 +293,8 @@ func (s *Server) createAttachment(w http.ResponseWriter, r *http.Request, tx Tx)
 		return mapDBError(err)
 	}
 	state := callerState(r.Context())
-	if state.Caller.Suspended && th.Type != "grievance" {
-		return web.Problem(web.UserSuspended, "Suspended users may only attach files to their grievances.")
+	if state.Caller.Suspended && (th.Type != "grievance" || th.AuthorID != state.Caller.ID) {
+		return web.Problem(web.UserSuspended, "Suspended users may only attach files to their own grievances.")
 	}
 	if th.Status != "open" && th.Status != "in_progress" {
 		return web.Problem(web.InvalidTransition, "Files can only be added while the thread is open.")
@@ -365,6 +365,10 @@ func (s *Server) listAttachments(w http.ResponseWriter, r *http.Request, tx Tx) 
 	if err != nil {
 		return mapDBError(err)
 	}
+	state := callerState(r.Context())
+	if state.Caller.Suspended && (th.Type != "grievance" || th.AuthorID != state.Caller.ID) {
+		return web.Problem(web.UserSuspended, "Suspended users may only view attachments on their own grievances.")
+	}
 	recs, err := tx.ListAttachments(r.Context(), th.ID)
 	if err != nil {
 		return mapDBError(err)
@@ -385,6 +389,16 @@ func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request, tx Tx) er
 	rec, err := tx.GetAttachment(r.Context(), id)
 	if err != nil {
 		return mapDBError(err)
+	}
+	state := callerState(r.Context())
+	if state.Caller.Suspended {
+		th, err := tx.GetThread(r.Context(), rec.ThreadID)
+		if err != nil {
+			return mapDBError(err)
+		}
+		if th.Type != "grievance" || th.AuthorID != state.Caller.ID {
+			return web.Problem(web.UserSuspended, "Suspended users may only view attachments on their own grievances.")
+		}
 	}
 	var dlURL *string
 	var exp *time.Time
@@ -411,6 +425,16 @@ func (s *Server) downloadAttachment(w http.ResponseWriter, r *http.Request, tx T
 	rec, err := tx.GetAttachment(r.Context(), id)
 	if err != nil {
 		return mapDBError(err)
+	}
+	state := callerState(r.Context())
+	if state.Caller.Suspended {
+		th, err := tx.GetThread(r.Context(), rec.ThreadID)
+		if err != nil {
+			return mapDBError(err)
+		}
+		if th.Type != "grievance" || th.AuthorID != state.Caller.ID {
+			return web.Problem(web.UserSuspended, "Suspended users may only download attachments on their own grievances.")
+		}
 	}
 	switch rec.ScanStatus {
 	case "pending":

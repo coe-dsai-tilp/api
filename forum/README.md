@@ -29,7 +29,7 @@ The SQL migrations live solely in `pgdb` under `src/forum/migrations/`.
   - `POST /internal/notices` — forum Notice creation (requires UUID `Idempotency-Key`, returns `201`)
   - `GET /internal/permission-holders` — who holds a permission at a place, for the worker and non-blocking `staff_note` audience warnings
 - **Fail closed:** redirects are refused, responses are size-limited and strictly typed, and any Core outage/timeout/malformed response returns `503 service-unavailable`.
-- **Suspended users:** when Core returns `suspended: true` (or `status: "suspended"/"erasure_pending"`), permission grants are stripped and callers retain grievance-only access (`GET /me/capabilities`, creating/replying to/withdrawing/attaching files to their own grievances only — never reports or staff notes).
+- **Suspended users:** when Core returns `suspended: true` (or `status: "suspended"/"erasure_pending"`), permission grants are stripped and callers retain grievance-only access (`GET /me/capabilities`, `GET /threads?type=grievance&mine=true`, reading/creating/replying to/withdrawing/attaching files to their own grievances only, and viewing their own infractions to appeal). All other list/search/read/write calls return `403 user-suspended`.
 - **Erased users:** `410 user-erased` on API calls; `POST /forum/api/v1/internal/erasures` calls `forum_erase_user(id)` with no caller set, anonymising `forum_user` to `"Deleted user"` while keeping posts/records per retention rules.
 
 ## HTTP API (`/forum/api/v1`)
@@ -40,15 +40,15 @@ The SQL migrations live solely in `pgdb` under `src/forum/migrations/`.
 | `GET /forum/api/v1/thread-types` | Public | Reference thread types incl. `ref_prefix` and `edit_minutes` (`Cache-Control: public, max-age=300`) |
 | `GET /forum/api/v1/me/capabilities` | Bearer | Optional `?run=`. Returns `create`, `handle`, `infraction_record`, `suspended` |
 | `POST /forum/api/v1/threads` | Bearer | Supports `Idempotency-Key` (UUID). `post_report` requires `reason`; `staff_note` requires `audience` (1–50 UUIDs, emits non-blocking `warnings` for run-scoped users lacking staff permissions); `grievance` accepts optional `infraction_id` to appeal. Sets `Location` and `ETag` |
-| `GET /forum/api/v1/threads` | Bearer | Signed cursor pagination (`limit`, `cursor`) + filters (`type`, `run` UUID or short code, `status`, `q`, `mine`, `assigned_to_me`, `overdue`). Includes `reply_count` |
-| `POST /forum/api/v1/threads/search` | Bearer | Same as `GET /threads`, parameters in JSON body |
+| `GET /forum/api/v1/threads` | Bearer | Signed cursor pagination (`limit`, `cursor`) + filters (`type`, `run` UUID or short code, `course`, `org`, `status` single or CSV, `author`, `assignee`/`unassigned`, `q`, `mine`, `assigned_to_me`, `overdue`, `created_from`/`to`, `due_from`/`to`, `last_activity_from`/`to`) + `sort` (`-last_activity_at`, `due_at`, `-created_at`). Includes `reply_count` and `can` |
+| `POST /forum/api/v1/threads/search` | Bearer | Same as `GET /threads`, supporting JSON body `status: {"in":[...]}` and `created_at`/`due_at`/`last_activity_at` `{from, to}` ranges |
 | `GET /forum/api/v1/threads/{thread}` | Bearer | Accepts UUID or ref (`DIS-2026-000001`). Includes `reported_post` snapshot for `post_report` handlers only. Sets `ETag` |
 | `PATCH /forum/api/v1/threads/{thread}` | Bearer | Requires `If-Match` (`428`/`412`). Author-only on open `discussion` or `staff_note` (5-minute edit window) |
 | `POST /forum/api/v1/threads/{thread}/status` | Bearer | Requires `If-Match`. `resolution` required for `resolved`/`dismissed` (cleared on reopen); `removed` is terminal; self-withdrawal allowed on own open reports/grievances (grievances only when suspended) |
 | `POST /forum/api/v1/threads/{thread}/assign` | Bearer | Requires `If-Match`. Handler-only; refused on `discussion`/`staff_note`, `excluded_id`, and author of `post_report`/`grievance` |
 | `PUT /forum/api/v1/threads/{thread}/participants` | Bearer | Requires `If-Match`. Handler-only; refused on `discussion`/`staff_note` and `excluded_id`. UUIDs deduplicated, max 10 |
-| `GET /forum/api/v1/threads/{thread}/events` | Bearer | Handler-only, signed cursor pagination (includes `reply_id` for `reply_status` events) |
-| `GET /forum/api/v1/threads/{thread}/replies` | Bearer | Signed cursor pagination; internal replies hidden from non-handlers |
+| `GET /forum/api/v1/threads/{thread}/events` | Bearer | Handler-only, signed cursor pagination (includes `reply_id` for `reply_status` events and `names` map for UUIDs in `detail`) |
+| `GET /forum/api/v1/threads/{thread}/replies` | Bearer | Signed cursor pagination; internal replies hidden from non-handlers; removed reply `body` blanked for non-handlers; includes per-reply `etag` and `can` |
 | `POST /forum/api/v1/threads/{thread}/replies` | Bearer | Supports `Idempotency-Key`. Internal replies disallowed on `staff_note`. Sets `Location` and `ETag` |
 | `PATCH /forum/api/v1/replies/{id}` | Bearer | Requires `If-Match`. Author-only (respects `edit_minutes`) |
 | `POST /forum/api/v1/replies/{id}/status` | Bearer | Requires `If-Match`. Handler-only (disallowed on `staff_note`); `removed` is terminal |
@@ -64,7 +64,7 @@ The SQL migrations live solely in `pgdb` under `src/forum/migrations/`.
 
 - All timestamps are serialized in IST (`+05:30`) via `internal/ist`.
 - PostgreSQL errors from `pgdb/src/forum` (`23514`, `23505`, `23503`, `22P02`, `42501`, `pgx.ErrNoRows`) are mapped to `4xx` RFC 9457 problems without exposing SQL or private-thread existence.
-- `FORUM_DB_IDEMPOTENCY=1` uses `pgdb`'s `idempotency_key` table (PK `(user_id, key uuid)`).
+- `idempotency_key` (PK `(user_id, key uuid)`) is **enabled by default** (`FORUM_DB_IDEMPOTENCY=0` opts out to in-memory). Same key/request replays stored responses (incl. 4xx); 5xx releases the key unless the DB transaction already committed; client disconnect does not cancel an in-flight keyed request.
 
 ## Database roles & migrations
 

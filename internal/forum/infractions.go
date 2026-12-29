@@ -116,6 +116,10 @@ func (s *Server) getInfraction(w http.ResponseWriter, r *http.Request, tx Tx) er
 	if err != nil {
 		return err
 	}
+	state := callerState(r.Context())
+	if state.Caller.Suspended && rec.UserID != state.Caller.ID {
+		return web.Problem(web.UserSuspended, "Suspended users may only view their own infractions.")
+	}
 	names := s.resolveNames(r.Context(), tx, []string{rec.UserID, rec.RecordedBy})
 	rec.UserName = names[rec.UserID]
 	rec.RecordedName = names[rec.RecordedBy]
@@ -143,6 +147,11 @@ func (s *Server) listInfractions(w http.ResponseWriter, r *http.Request, tx Tx) 
 		run = found.Run.ID
 	}
 	state := callerState(r.Context())
+	if state.Caller.Suspended {
+		if userID != state.Caller.ID {
+			return web.Problem(web.UserSuspended, "Suspended users may only list their own infractions.")
+		}
+	}
 	bind := "GET /forum/api/v1/infractions:" + state.Caller.ID + ":" + userID + ":" + run + ":" + status
 	pg, err := s.pager().Parse(r, bind, web.HardCeiling)
 	if err != nil {

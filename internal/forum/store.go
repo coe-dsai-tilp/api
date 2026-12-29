@@ -160,6 +160,21 @@ type ThreadRecord struct {
 	ReportedPost   *ReportedPostRecord `json:"-"`
 }
 
+// ThreadCan reports what the caller may do on a thread right now.
+// Server handlers still enforce every rule in code and PostgreSQL RLS.
+type ThreadCan struct {
+	Reply    bool `json:"reply"`
+	Edit     bool `json:"edit"`
+	Withdraw bool `json:"withdraw"`
+	Handle   bool `json:"handle"`
+}
+
+// ReplyCan reports what the caller may do on a reply right now.
+type ReplyCan struct {
+	Edit     bool `json:"edit"`
+	Moderate bool `json:"moderate"`
+}
+
 type ThreadView struct {
 	ID             string            `json:"id"`
 	Ref            string            `json:"ref"`
@@ -195,6 +210,7 @@ type ThreadView struct {
 	UpdatedAt      ist.Time          `json:"updated_at"`
 	ReplyCount     int               `json:"reply_count"`
 	ReportedPost   *ReportedPostView `json:"reported_post,omitempty"`
+	Can            *ThreadCan        `json:"can,omitempty"`
 	Warnings       []string          `json:"warnings,omitempty"`
 }
 
@@ -263,16 +279,18 @@ type ReplyRecord struct {
 }
 
 type ReplyView struct {
-	ID         string   `json:"id"`
-	ThreadID   string   `json:"thread_id"`
-	AuthorID   string   `json:"author_id"`
-	AuthorName string   `json:"author_name,omitempty"`
-	Internal   bool     `json:"internal"`
-	Status     string   `json:"status"`
-	Body       string   `json:"body"`
-	EditedAt   ist.Time `json:"edited_at"`
-	CreatedAt  ist.Time `json:"created_at"`
-	UpdatedAt  ist.Time `json:"updated_at"`
+	ID         string    `json:"id"`
+	ThreadID   string    `json:"thread_id"`
+	AuthorID   string    `json:"author_id"`
+	AuthorName string    `json:"author_name,omitempty"`
+	Internal   bool      `json:"internal"`
+	Status     string    `json:"status"`
+	Body       string    `json:"body"`
+	EditedAt   ist.Time  `json:"edited_at"`
+	CreatedAt  ist.Time  `json:"created_at"`
+	UpdatedAt  ist.Time  `json:"updated_at"`
+	ETag       string    `json:"etag,omitempty"`
+	Can        *ReplyCan `json:"can,omitempty"`
 }
 
 func (r ReplyRecord) view() ReplyView {
@@ -302,14 +320,15 @@ type EventRecord struct {
 }
 
 type EventView struct {
-	ID        string          `json:"id"`
-	ThreadID  string          `json:"thread_id"`
-	ReplyID   *string         `json:"reply_id,omitempty"`
-	ActorID   *string         `json:"actor_id"`
-	ActorName *string         `json:"actor_name,omitempty"`
-	Action    string          `json:"action"`
-	Detail    json.RawMessage `json:"detail"`
-	At        ist.Time        `json:"at"`
+	ID        string            `json:"id"`
+	ThreadID  string            `json:"thread_id"`
+	ReplyID   *string           `json:"reply_id,omitempty"`
+	ActorID   *string           `json:"actor_id"`
+	ActorName *string           `json:"actor_name,omitempty"`
+	Action    string            `json:"action"`
+	Detail    json.RawMessage   `json:"detail"`
+	Names     map[string]string `json:"names,omitempty"`
+	At        ist.Time          `json:"at"`
 }
 
 func (e EventRecord) view() EventView {
@@ -404,13 +423,27 @@ type NewInfraction struct {
 }
 
 type ThreadFilter struct {
-	Type         string
-	RunID        string
-	Status       string
-	Query        string
-	Mine         bool
-	AssignedToMe bool
-	Overdue      bool
+	Type             string
+	RunID            string
+	CourseID         string
+	OrgID            string
+	Status           string
+	Statuses         []string
+	AuthorID         string
+	AssigneeID       string
+	Unassigned       bool
+	Query            string
+	Mine             bool
+	AssignedToMe     bool
+	Overdue          bool
+	CreatedFrom      *time.Time
+	CreatedTo        *time.Time
+	DueFrom          *time.Time
+	DueTo            *time.Time
+	LastActivityFrom *time.Time
+	LastActivityTo   *time.Time
+	// Sort is "-last_activity_at" (default), "due_at", or "-created_at".
+	Sort string
 	// CallerID and VisibleRunIDs let ListThreads narrow before RLS evaluation.
 	// NarrowRuns should be true only when the caller holds no course/org/platform grants.
 	CallerID      string
@@ -543,7 +576,11 @@ func (p *PGStore) WithTx(ctx context.Context, userID string, grants []Grant, fn 
 	if err = fn(&pgTx{tx: tx}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	markSaved(ctx)
+	return nil
 }
 
 func (p *PGStore) EraseUser(ctx context.Context, userID string) error {
@@ -681,23 +718,69 @@ func (t *pgTx) GetReportedPost(ctx context.Context, reportID string) (*ReportedP
 }
 
 func (t *pgTx) ListThreads(ctx context.Context, f ThreadFilter) ([]ThreadRecord, error) {
-	args := []any{f.Type, f.RunID, f.Status, f.Query}
+	args := []any{f.Type, f.RunID, f.Query}
 	where := `($1 = '' OR type = $1)
 		AND ($2 = '' OR run_id::text = $2)
-		AND ($3 = '' OR status = $3)
-		AND ($4 = '' OR search @@ plainto_tsquery('simple', $4))`
-	if f.Mine && f.CallerID != "" {
+		AND ($3 = '' OR search @@ plainto_tsquery('simple', $3))`
+	if f.CourseID != "" {
+		args = append(args, f.CourseID)
+		where += fmt.Sprintf(` AND course_id = $%d::uuid`, len(args))
+	}
+	if f.OrgID != "" {
+		args = append(args, f.OrgID)
+		where += fmt.Sprintf(` AND org_id = $%d::uuid`, len(args))
+	}
+	if len(f.Statuses) > 0 {
+		args = append(args, f.Statuses)
+		where += fmt.Sprintf(` AND status = ANY($%d::text[])`, len(args))
+	} else if f.Status != "" {
+		args = append(args, f.Status)
+		where += fmt.Sprintf(` AND status = $%d`, len(args))
+	}
+	if f.AuthorID != "" {
+		args = append(args, f.AuthorID)
+		where += fmt.Sprintf(` AND author_id = $%d::uuid`, len(args))
+	} else if f.Mine && f.CallerID != "" {
 		args = append(args, f.CallerID)
 		where += fmt.Sprintf(` AND author_id = $%d::uuid`, len(args))
 	}
-	if f.AssignedToMe && f.CallerID != "" {
+	if f.Unassigned {
+		where += ` AND assignee_id IS NULL`
+	} else if f.AssigneeID != "" {
+		args = append(args, f.AssigneeID)
+		where += fmt.Sprintf(` AND assignee_id = $%d::uuid`, len(args))
+	} else if f.AssignedToMe && f.CallerID != "" {
 		args = append(args, f.CallerID)
 		where += fmt.Sprintf(` AND assignee_id = $%d::uuid`, len(args))
 	}
 	if f.Overdue {
 		where += ` AND closed_at IS NULL AND due_at IS NOT NULL AND due_at < now()`
 	}
-	if f.NarrowRuns && f.CallerID != "" && f.RunID == "" && !f.Mine && !f.AssignedToMe {
+	if f.CreatedFrom != nil {
+		args = append(args, *f.CreatedFrom)
+		where += fmt.Sprintf(` AND created_at >= $%d`, len(args))
+	}
+	if f.CreatedTo != nil {
+		args = append(args, *f.CreatedTo)
+		where += fmt.Sprintf(` AND created_at <= $%d`, len(args))
+	}
+	if f.DueFrom != nil {
+		args = append(args, *f.DueFrom)
+		where += fmt.Sprintf(` AND due_at >= $%d`, len(args))
+	}
+	if f.DueTo != nil {
+		args = append(args, *f.DueTo)
+		where += fmt.Sprintf(` AND due_at <= $%d`, len(args))
+	}
+	if f.LastActivityFrom != nil {
+		args = append(args, *f.LastActivityFrom)
+		where += fmt.Sprintf(` AND last_activity_at >= $%d`, len(args))
+	}
+	if f.LastActivityTo != nil {
+		args = append(args, *f.LastActivityTo)
+		where += fmt.Sprintf(` AND last_activity_at <= $%d`, len(args))
+	}
+	if f.NarrowRuns && f.CallerID != "" && f.RunID == "" && !f.Mine && f.AuthorID == "" && !f.AssignedToMe && f.AssigneeID == "" {
 		runs := f.VisibleRunIDs
 		if runs == nil {
 			runs = []string{}
@@ -706,15 +789,32 @@ func (t *pgTx) ListThreads(ctx context.Context, f ThreadFilter) ([]ThreadRecord,
 		rp, cp := len(args)-1, len(args)
 		where += fmt.Sprintf(` AND (run_id = ANY($%d::uuid[]) OR author_id = $%d::uuid OR $%d::uuid = ANY(participants) OR $%d::uuid = ANY(audience))`, rp, cp, cp, cp)
 	}
-	if f.AfterTime != nil && f.AfterID != "" {
-		args = append(args, *f.AfterTime, f.AfterID)
-		where += fmt.Sprintf(` AND (last_activity_at, id) < ($%d, $%d::uuid)`, len(args)-1, len(args))
+	orderBy := `last_activity_at DESC, id DESC`
+	switch f.Sort {
+	case "due_at":
+		where += ` AND due_at IS NOT NULL`
+		orderBy = `due_at ASC, id ASC`
+		if f.AfterTime != nil && f.AfterID != "" {
+			args = append(args, *f.AfterTime, f.AfterID)
+			where += fmt.Sprintf(` AND (due_at, id) > ($%d, $%d::uuid)`, len(args)-1, len(args))
+		}
+	case "-created_at":
+		orderBy = `created_at DESC, id DESC`
+		if f.AfterTime != nil && f.AfterID != "" {
+			args = append(args, *f.AfterTime, f.AfterID)
+			where += fmt.Sprintf(` AND (created_at, id) < ($%d, $%d::uuid)`, len(args)-1, len(args))
+		}
+	default:
+		if f.AfterTime != nil && f.AfterID != "" {
+			args = append(args, *f.AfterTime, f.AfterID)
+			where += fmt.Sprintf(` AND (last_activity_at, id) < ($%d, $%d::uuid)`, len(args)-1, len(args))
+		}
 	}
 	args = append(args, f.Limit)
 	limitPos := fmt.Sprintf("$%d", len(args))
 	rows, err := t.tx.Query(ctx, `SELECT `+threadColumns+` FROM thread
 		WHERE `+where+`
-		ORDER BY last_activity_at DESC, id DESC
+		ORDER BY `+orderBy+`
 		LIMIT `+limitPos, args...)
 	if err != nil {
 		return nil, err
