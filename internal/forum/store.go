@@ -496,6 +496,9 @@ type Tx interface {
 
 	CreateThread(ctx context.Context, in NewThread) (ThreadRecord, error)
 	GetThread(ctx context.Context, ident string) (ThreadRecord, error)
+	// The Lock methods read a row and lock it until the transaction ends. They
+	// return pgx.ErrNoRows also for a row the caller may see but not change.
+	LockThread(ctx context.Context, id string) (ThreadRecord, error)
 	GetReportedPost(ctx context.Context, reportID string) (*ReportedPostRecord, error)
 	ListThreads(ctx context.Context, f ThreadFilter) ([]ThreadRecord, error)
 	UpdateThread(ctx context.Context, id string, title, body *string) (ThreadRecord, error)
@@ -506,12 +509,14 @@ type Tx interface {
 
 	ListReplies(ctx context.Context, threadID string, f ListFilter) ([]ReplyRecord, error)
 	GetReply(ctx context.Context, id string) (ReplyRecord, error)
+	LockReply(ctx context.Context, id string) (ReplyRecord, error)
 	CreateReply(ctx context.Context, threadID, authorID string, internal bool, body string) (ReplyRecord, error)
 	UpdateReply(ctx context.Context, id, body string) (ReplyRecord, error)
 	SetReplyStatus(ctx context.Context, id, status string) (ReplyRecord, error)
 
 	CreateInfraction(ctx context.Context, in NewInfraction) (InfractionRecord, error)
 	GetInfraction(ctx context.Context, ident string) (InfractionRecord, error)
+	LockInfraction(ctx context.Context, id string) (InfractionRecord, error)
 	ListInfractions(ctx context.Context, f InfractionFilter) ([]InfractionRecord, error)
 	OverturnInfraction(ctx context.Context, id string) (InfractionRecord, error)
 
@@ -701,6 +706,11 @@ func (t *pgTx) GetThread(ctx context.Context, ident string) (ThreadRecord, error
 		return scanThreadRecord(t.tx.QueryRow(ctx, `SELECT `+threadColumns+` FROM thread WHERE id = $1::uuid`, ident))
 	}
 	return scanThreadRecord(t.tx.QueryRow(ctx, `SELECT `+threadColumns+` FROM thread WHERE ref = $1`, ident))
+}
+
+// LockThread takes NO KEY UPDATE, the lock that the UPDATE after it takes anyway.
+func (t *pgTx) LockThread(ctx context.Context, id string) (ThreadRecord, error) {
+	return scanThreadRecord(t.tx.QueryRow(ctx, `SELECT `+threadColumns+` FROM thread WHERE id = $1::uuid FOR NO KEY UPDATE`, id))
 }
 
 func (t *pgTx) GetReportedPost(ctx context.Context, reportID string) (*ReportedPostRecord, error) {
@@ -920,6 +930,10 @@ func (t *pgTx) GetReply(ctx context.Context, id string) (ReplyRecord, error) {
 	return scanReplyRecord(t.tx.QueryRow(ctx, `SELECT `+replyColumns+` FROM reply WHERE id = $1::uuid`, id))
 }
 
+func (t *pgTx) LockReply(ctx context.Context, id string) (ReplyRecord, error) {
+	return scanReplyRecord(t.tx.QueryRow(ctx, `SELECT `+replyColumns+` FROM reply WHERE id = $1::uuid FOR NO KEY UPDATE`, id))
+}
+
 func (t *pgTx) CreateReply(ctx context.Context, threadID, authorID string, internal bool, body string) (ReplyRecord, error) {
 	return scanReplyRecord(t.tx.QueryRow(ctx, `INSERT INTO reply (thread_id, author_id, internal, body)
 		VALUES ($1::uuid, $2::uuid, $3, $4)
@@ -953,6 +967,10 @@ func (t *pgTx) GetInfraction(ctx context.Context, ident string) (InfractionRecor
 		return scanInfractionRecord(t.tx.QueryRow(ctx, `SELECT `+infractionColumns+` FROM infraction WHERE id = $1::uuid`, ident))
 	}
 	return scanInfractionRecord(t.tx.QueryRow(ctx, `SELECT `+infractionColumns+` FROM infraction WHERE ref = $1`, ident))
+}
+
+func (t *pgTx) LockInfraction(ctx context.Context, id string) (InfractionRecord, error) {
+	return scanInfractionRecord(t.tx.QueryRow(ctx, `SELECT `+infractionColumns+` FROM infraction WHERE id = $1::uuid FOR NO KEY UPDATE`, id))
 }
 
 func (t *pgTx) ListInfractions(ctx context.Context, f InfractionFilter) ([]InfractionRecord, error) {

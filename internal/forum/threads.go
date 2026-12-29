@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
@@ -777,7 +779,7 @@ func (s *Server) patchThread(w http.ResponseWriter, r *http.Request, tx Tx) erro
 	if state.Caller.Suspended {
 		return web.Problem(web.UserSuspended, "Suspended users may not edit threads.")
 	}
-	cur, err := tx.GetThread(r.Context(), ident)
+	cur, locked, err := lockedThread(r.Context(), tx, ident)
 	if err != nil {
 		return err
 	}
@@ -786,6 +788,9 @@ func (s *Server) patchThread(w http.ResponseWriter, r *http.Request, tx Tx) erro
 	}
 	if (cur.Type != "discussion" && cur.Type != "staff_note") || cur.Status != "open" || cur.AuthorID != state.Caller.ID {
 		return web.Problem(web.Forbidden, "Only the author may edit an open discussion or staff note.")
+	}
+	if !locked {
+		return pgx.ErrNoRows
 	}
 	updated, err := tx.UpdateThread(r.Context(), cur.ID, patch.Title, patch.Body)
 	if err != nil {
@@ -822,7 +827,7 @@ func (s *Server) setThreadStatus(w http.ResponseWriter, r *http.Request, tx Tx) 
 		}
 	}
 
-	cur, err := tx.GetThread(r.Context(), ident)
+	cur, locked, err := lockedThread(r.Context(), tx, ident)
 	if err != nil {
 		return err
 	}
@@ -862,6 +867,9 @@ func (s *Server) setThreadStatus(w http.ResponseWriter, r *http.Request, tx Tx) 
 		return web.Problem(web.Forbidden, "Only a handler may change the thread status.")
 	}
 
+	if !locked {
+		return pgx.ErrNoRows
+	}
 	updated, err := tx.SetThreadStatus(r.Context(), cur.ID, body.Status, body.Resolution)
 	if err != nil {
 		return err
@@ -898,7 +906,7 @@ func (s *Server) assignThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 	if state.Caller.Suspended {
 		return web.Problem(web.UserSuspended, "Suspended users may not assign threads.")
 	}
-	cur, err := tx.GetThread(r.Context(), ident)
+	cur, locked, err := lockedThread(r.Context(), tx, ident)
 	if err != nil {
 		return err
 	}
@@ -918,6 +926,9 @@ func (s *Server) assignThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 		if cur.ExcludedID != nil && *body.Assignee == *cur.ExcludedID {
 			return web.InvalidField("/assignee", "This person cannot be assigned to this thread.")
 		}
+	}
+	if !locked {
+		return pgx.ErrNoRows
 	}
 	updated, err := tx.AssignThread(r.Context(), cur.ID, body.Assignee)
 	if err != nil {
@@ -960,7 +971,7 @@ func (s *Server) setParticipants(w http.ResponseWriter, r *http.Request, tx Tx) 
 	if state.Caller.Suspended {
 		return web.Problem(web.UserSuspended, "Suspended users may not change participants.")
 	}
-	cur, err := tx.GetThread(r.Context(), ident)
+	cur, locked, err := lockedThread(r.Context(), tx, ident)
 	if err != nil {
 		return err
 	}
@@ -979,6 +990,9 @@ func (s *Server) setParticipants(w http.ResponseWriter, r *http.Request, tx Tx) 
 				return web.InvalidField("/users", "This person cannot be invited to this thread.")
 			}
 		}
+	}
+	if !locked {
+		return pgx.ErrNoRows
 	}
 	updated, err := tx.SetParticipants(r.Context(), cur.ID, clean)
 	if err != nil {

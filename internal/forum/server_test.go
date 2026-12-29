@@ -93,6 +93,7 @@ func (s *stubAttachments) DeleteObject(_ context.Context, key string) error {
 type memStore struct {
 	mu           sync.Mutex
 	pingErr      error
+	commitErr    error
 	types        []ThreadType
 	users        map[string]string
 	threads      map[string]ThreadRecord
@@ -137,7 +138,10 @@ func (m *memStore) ListThreadTypes(context.Context) ([]ThreadType, error) { retu
 func (m *memStore) WithTx(_ context.Context, userID string, grants []Grant, fn func(Tx) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return fn(&memTx{m: m, uid: userID, grants: grants})
+	if err := fn(&memTx{m: m, uid: userID, grants: grants}); err != nil {
+		return err
+	}
+	return m.commitErr
 }
 
 func (m *memStore) EraseUser(_ context.Context, userID string) error {
@@ -246,6 +250,22 @@ func (t *memTx) GetThread(_ context.Context, ident string) (ThreadRecord, error)
 		}
 	}
 	return ThreadRecord{}, pgx.ErrNoRows
+}
+
+func (t *memTx) LockThread(ctx context.Context, id string) (ThreadRecord, error) {
+	th, err := t.GetThread(ctx, id)
+	if err == nil && th.AuthorID != t.uid && !isThreadHandler(t.grants, t.uid, th) {
+		return ThreadRecord{}, pgx.ErrNoRows
+	}
+	return th, err
+}
+
+func (t *memTx) LockReply(ctx context.Context, id string) (ReplyRecord, error) {
+	return t.GetReply(ctx, id)
+}
+
+func (t *memTx) LockInfraction(ctx context.Context, id string) (InfractionRecord, error) {
+	return t.GetInfraction(ctx, id)
 }
 
 func (t *memTx) ListThreads(_ context.Context, f ThreadFilter) ([]ThreadRecord, error) {
@@ -931,6 +951,28 @@ func TestStaffNoteAndRepliesAndAttachmentsAndErasure(t *testing.T) {
 	rIN2 := doReq(h, "POST", "/forum/api/v1/internal/notes", "cb-secret", noteBody, map[string]string{"Idempotency-Key": testKey})
 	if rIN2.Code != 201 || decodeMap(t, rIN2)["id"] != decodeMap(t, rIN1)["id"] {
 		t.Fatalf("internal note replay failed: %d %s", rIN2.Code, rIN2.Body.String())
+	}
+}
+
+// A commit that fails must not leave the caller with an answer of success.
+func TestNoSuccessBeforeCommit(t *testing.T) {
+	h, store, _, _ := newTestServer(t)
+	const create = `{"type":"discussion","run":"cs101","title":"Hello","body":"World"}`
+	made := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", create, nil)
+	if made.Code != 201 || made.Header().Get("ETag") == "" || made.Header().Get("Location") == "" {
+		t.Fatalf("create: %d %v %s", made.Code, made.Header(), made.Body.String())
+	}
+	id := decodeMap(t, made)["id"].(string)
+
+	store.commitErr = errors.New("connection lost")
+	for name, r := range map[string]*httptest.ResponseRecorder{
+		"create": doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", create, nil),
+		"edit": doReq(h, "PATCH", "/forum/api/v1/threads/"+id, "dev:asha", `{"title":"New"}`,
+			map[string]string{"If-Match": made.Header().Get("ETag")}),
+	} {
+		if r.Code != 500 || r.Header().Get("ETag") != "" || r.Header().Get("Location") != "" {
+			t.Errorf("%s with a failed commit: %d %v %s", name, r.Code, r.Header(), r.Body.String())
+		}
 	}
 }
 
