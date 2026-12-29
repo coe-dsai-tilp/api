@@ -15,6 +15,7 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/config"
 	"github.com/coe-dsai-tilp/api/internal/content"
 	"github.com/coe-dsai-tilp/api/internal/db"
+	"github.com/coe-dsai-tilp/api/internal/runs"
 	"github.com/coe-dsai-tilp/api/internal/server"
 	"github.com/coe-dsai-tilp/api/internal/service"
 	"github.com/coe-dsai-tilp/api/internal/uploads"
@@ -64,6 +65,10 @@ func run(log *slog.Logger) error {
 	if cfg.S3Bucket != "" {
 		uploadStore = uploads.NewS3(cfg.S3Endpoint, cfg.S3Region, cfg.S3Bucket, cfg.S3AccessKey, cfg.S3SecretKey)
 	}
+	var forumClient *runs.ForumNoteClient
+	if cfg.ForumURL != "" && cfg.ForumCallbackToken != "" {
+		forumClient = runs.NewForumNoteClient(cfg.ForumURL, cfg.ForumCallbackToken)
+	}
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: server.New(server.Deps{
@@ -79,6 +84,7 @@ func run(log *slog.Logger) error {
 			UploadStore:           uploadStore,
 			ContentSigner:         content.Signer{Secret: cfg.ContentSecret, BaseURL: cfg.ContentBaseURL},
 			Services:              services,
+			Forum:                 forumClient,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

@@ -915,6 +915,23 @@ func TestStaffNoteAndRepliesAndAttachmentsAndErasure(t *testing.T) {
 	if len(store.erased) != 1 || store.erased[0] != testUserA {
 		t.Fatalf("expected user erased, got %v", store.erased)
 	}
+
+	// Internal notes callback: auth, required Idempotency-Key, create, idempotent replay.
+	noteBody := `{"run":"cs101","author":"` + testUserB + `","audience":["` + testUserA + `"],"title":"Run rejected","body":"Missing captions"}`
+	if r := doReq(h, "POST", "/forum/api/v1/internal/notes", "wrong-secret", noteBody, map[string]string{"Idempotency-Key": testKey}); r.Code != 401 {
+		t.Fatalf("wrong callback token on internal note expected 401, got %d", r.Code)
+	}
+	if r := doReq(h, "POST", "/forum/api/v1/internal/notes", "cb-secret", noteBody, nil); r.Code != 400 {
+		t.Fatalf("missing Idempotency-Key on internal note expected 400, got %d", r.Code)
+	}
+	rIN1 := doReq(h, "POST", "/forum/api/v1/internal/notes", "cb-secret", noteBody, map[string]string{"Idempotency-Key": testKey})
+	if rIN1.Code != 201 {
+		t.Fatalf("internal note create expected 201, got %d %s", rIN1.Code, rIN1.Body.String())
+	}
+	rIN2 := doReq(h, "POST", "/forum/api/v1/internal/notes", "cb-secret", noteBody, map[string]string{"Idempotency-Key": testKey})
+	if rIN2.Code != 201 || decodeMap(t, rIN2)["id"] != decodeMap(t, rIN1)["id"] {
+		t.Fatalf("internal note replay failed: %d %s", rIN2.Code, rIN2.Body.String())
+	}
 }
 
 func TestMapDBError(t *testing.T) {

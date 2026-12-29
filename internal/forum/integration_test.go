@@ -470,6 +470,22 @@ func TestForumEndToEndLive(t *testing.T) {
 		t.Fatalf("F6 expected per-reply etag in replies list, got %s", rReps.Body.String())
 	}
 
+	// Internal notes callback on real PG: creates staff_note with Idempotency-Key & readable by picked audience.
+	inKey := "99999999-9999-4999-8999-999999999993"
+	inBody := fmt.Sprintf(`{"run":"run1","author":"%s","audience":["%s"],"title":"Run rejected","body":"Fix captions"}`, modID, mod2ID)
+	rIN := do("POST", "/forum/api/v1/internal/notes", cbTok, inBody, map[string]string{"Idempotency-Key": inKey})
+	if rIN.Code != 201 {
+		t.Fatalf("internal notes live create expected 201, got %d %s", rIN.Code, rIN.Body.String())
+	}
+	inID := jmap(rIN)["id"].(string)
+	rINReplay := do("POST", "/forum/api/v1/internal/notes", cbTok, inBody, map[string]string{"Idempotency-Key": inKey})
+	if rINReplay.Code != 201 || jmap(rINReplay)["id"] != inID {
+		t.Fatalf("internal notes live replay failed: %d %s", rINReplay.Code, rINReplay.Body.String())
+	}
+	if r := do("GET", "/forum/api/v1/threads/"+inID, "dev:mod2", "", nil); r.Code != 200 {
+		t.Fatalf("mod2 should read rejected-run staff_note: %d %s", r.Code, r.Body.String())
+	}
+
 	// F7: Core outage fails closed (503).
 	mu.Lock()
 	coreDown = true

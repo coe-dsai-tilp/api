@@ -40,6 +40,7 @@ type Deps struct {
 	UploadStore         uploads.Store
 	ContentSigner       content.Signer
 	Services            service.Credentials
+	Forum               *runs.ForumNoteClient
 }
 
 // New builds the HTTP handler.
@@ -53,7 +54,7 @@ func New(d Deps) http.Handler {
 	upload := &uploads.Handlers{Pool: d.Pool, Store: d.UploadStore}
 	qb := &questionbank.Handlers{Pool: d.Pool, Pager: d.Pager}
 	rev := &revisions.Handlers{Pool: d.Pool, Pager: d.Pager}
-	rn := &runs.Handlers{Pool: d.Pool, Pager: d.Pager, Log: d.Log, PublicBaseURL: d.PublicBaseURL}
+	rn := &runs.Handlers{Pool: d.Pool, Pager: d.Pager, Log: d.Log, PublicBaseURL: d.PublicBaseURL, Forum: d.Forum}
 	ct := &content.Handlers{Pool: d.Pool, PublicBaseURL: d.PublicBaseURL, Signer: d.ContentSigner}
 	pf := &platform.Handlers{Pool: d.Pool, Pager: d.Pager}
 	in := &internalapi.Handlers{Pool: d.Pool}

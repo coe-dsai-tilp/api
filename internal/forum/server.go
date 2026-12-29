@@ -145,6 +145,7 @@ func (s *Server) Handler(origins []string) http.Handler {
 
 	// Internal Core -> forum callbacks.
 	s.internalRoute(mux, "POST /forum/api/v1/internal/erasures", s.eraseUser)
+	s.internalRoute(mux, "POST /forum/api/v1/internal/notes", s.createInternalNote)
 
 	return web.Chain(
 		mux,
