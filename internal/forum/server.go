@@ -184,9 +184,18 @@ func (s *Server) userRoute(mux *http.ServeMux, pattern string, idempotent bool, 
 		ctx := context.WithValue(r.Context(), stateKey{}, requestState{Caller: caller, Token: token, Grants: grants})
 		r = r.WithContext(ctx)
 		run := func(rw http.ResponseWriter, req *http.Request) error {
-			return s.store().WithTx(req.Context(), caller.ID, grants, func(tx Tx) error {
-				return mapDBError(fn(rw, req, tx))
-			})
+			// Held back until the commit, so nobody is told of work that was not saved.
+			rec := &respRecorder{header: http.Header{}}
+			if err := s.store().WithTx(req.Context(), caller.ID, grants, func(tx Tx) error {
+				return mapDBError(fn(rec, req, tx))
+			}); err != nil {
+				return err
+			}
+			if rec.status == 0 {
+				rec.status = http.StatusOK
+			}
+			writeSavedResponse(rw, SavedResponse{Status: rec.status, Headers: rec.header, Body: rec.body.Bytes()})
+			return nil
 		}
 		if idempotent {
 			return s.withIdempotency(caller.ID, w, r, run)

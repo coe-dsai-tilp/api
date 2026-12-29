@@ -6,6 +6,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
@@ -196,7 +198,7 @@ func (s *Server) overturnInfraction(w http.ResponseWriter, r *http.Request, tx T
 	if state.Caller.Suspended {
 		return web.Problem(web.UserSuspended, "Suspended users cannot overturn infractions.")
 	}
-	cur, err := tx.GetInfraction(r.Context(), ident)
+	cur, locked, err := lockedInfraction(r.Context(), tx, ident)
 	if err != nil {
 		return err
 	}
@@ -208,6 +210,9 @@ func (s *Server) overturnInfraction(w http.ResponseWriter, r *http.Request, tx T
 	}
 	if cur.RecordedBy == state.Caller.ID {
 		return web.Problem(web.Forbidden, "The person who recorded an infraction cannot overturn it.")
+	}
+	if !locked {
+		return pgx.ErrNoRows
 	}
 	updated, err := tx.OverturnInfraction(r.Context(), cur.ID)
 	if err != nil {

@@ -442,6 +442,82 @@ func TestForumEndToEndLive(t *testing.T) {
 		t.Fatalf("F5 author edit staff_note within 5m: %d %s", r.Code, r.Body.String())
 	}
 
+	// Changes at once with the same ETag: one is saved, the others get 412.
+	race := func(name, method, path, tok, etag string, body func(i int) string) string {
+		t.Helper()
+		const n = 4
+		recs := make([]*httptest.ResponseRecorder, n)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				recs[i] = do(method, path, tok, body(i), map[string]string{"If-Match": etag})
+			}()
+		}
+		close(start)
+		wg.Wait()
+		saved, next := 0, etag
+		for _, r := range recs {
+			switch r.Code {
+			case 200:
+				saved++
+				next = r.Header().Get("ETag")
+			case 412:
+			default:
+				t.Fatalf("%s: unexpected %d %s", name, r.Code, r.Body.String())
+			}
+		}
+		if saved != 1 {
+			t.Fatalf("%s: %d of %d changes with the same ETag were saved, want 1", name, saved, n)
+		}
+		return next
+	}
+	rRace := do("POST", "/forum/api/v1/threads", "dev:asha", `{"type":"discussion","run":"run1","title":"Race","body":"Race"}`, nil)
+	racePath := "/forum/api/v1/threads/" + jmap(rRace)["id"].(string)
+	rRaceRep := do("POST", racePath+"/replies", "dev:ravi", `{"body":"Race"}`, nil)
+	raceRepPath := "/forum/api/v1/replies/" + jmap(rRaceRep)["id"].(string)
+	rRaceGrv := do("POST", "/forum/api/v1/threads", "dev:asha", `{"type":"grievance","title":"Race","body":"Race"}`, nil)
+	raceGrvPath := "/forum/api/v1/threads/" + jmap(rRaceGrv)["id"].(string)
+	thTag, repTag, grvTag := rRace.Header().Get("ETag"), rRaceRep.Header().Get("ETag"), rRaceGrv.Header().Get("ETag")
+	for round := range 15 {
+		text := func(field string) func(int) string {
+			return func(i int) string { return fmt.Sprintf(`{"%s":"Round %d by %d"}`, field, round, i) }
+		}
+		officer := func(i int) string { return fmt.Sprintf(`{"assignee":"%s"}`, []string{modID, mod2ID}[i%2]) }
+		guest := func(i int) string { return fmt.Sprintf(`{"users":["%s"]}`, []string{raviID, mod2ID}[i%2]) }
+		thTag = race("edit thread", "PATCH", racePath, "dev:asha", thTag, text("title"))
+		repTag = race("edit reply", "PATCH", raceRepPath, "dev:ravi", repTag, text("body"))
+		grvTag = race("assign", "POST", raceGrvPath+"/assign", "dev:mod", grvTag, officer)
+		grvTag = race("participants", "PUT", raceGrvPath+"/participants", "dev:mod", grvTag, guest)
+	}
+	race("reply status", "POST", raceRepPath+"/status", "dev:mod", repTag, func(int) string { return `{"status":"hidden"}` })
+	race("grievance status", "POST", raceGrvPath+"/status", "dev:mod", grvTag, func(int) string { return `{"status":"in_progress"}` })
+
+	// The lock finds no row for who may see a thread but not change it. That stays 403.
+	if r := do("PATCH", racePath, "dev:ravi", `{"title":"Not mine"}`, map[string]string{"If-Match": thTag}); r.Code != 403 {
+		t.Fatalf("edit of another's discussion expected 403, got %d %s", r.Code, r.Body.String())
+	}
+
+	// Replies and edits of one thread at once do not deadlock.
+	var mixed sync.WaitGroup
+	for i := range 40 {
+		mixed.Add(1)
+		go func() {
+			defer mixed.Done()
+			if i%2 == 0 {
+				if r := do("POST", racePath+"/replies", "dev:ravi", `{"body":"At once"}`, nil); r.Code != 201 {
+					t.Errorf("reply during edits: %d %s", r.Code, r.Body.String())
+				}
+			} else if r := do("PATCH", racePath, "dev:asha", fmt.Sprintf(`{"body":"Edit %d"}`, i), map[string]string{"If-Match": "*"}); r.Code != 200 {
+				t.Errorf("edit during replies: %d %s", r.Code, r.Body.String())
+			}
+		}()
+	}
+	mixed.Wait()
+
 	// F6: Attachments + worker scan_status + erasure callback (forum_erase_user) + cleanup.
 	sha := strings.Repeat("b", 64)
 	rAtt := do("POST", "/forum/api/v1/threads/"+discID+"/attachments", "dev:asha", `{"name":"diagram.png","content_type":"image/png","size_bytes":256,"sha256":"`+sha+`"}`, nil)

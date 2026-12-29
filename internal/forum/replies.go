@@ -6,6 +6,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
@@ -131,7 +133,7 @@ func (s *Server) patchReply(w http.ResponseWriter, r *http.Request, tx Tx) error
 	if n := utf8.RuneCountInString(body.Body); n < 1 || n > 10000 {
 		return web.InvalidField("/body", "Body must have 1 to 10000 characters.")
 	}
-	cur, err := tx.GetReply(r.Context(), id)
+	cur, locked, err := lockedReply(r.Context(), tx, id)
 	if err != nil {
 		return err
 	}
@@ -148,6 +150,9 @@ func (s *Server) patchReply(w http.ResponseWriter, r *http.Request, tx Tx) error
 	th, err := tx.GetThread(r.Context(), cur.ThreadID)
 	if err != nil {
 		return err
+	}
+	if !locked {
+		return pgx.ErrNoRows
 	}
 	updated, err := tx.UpdateReply(r.Context(), cur.ID, body.Body)
 	if err != nil {
@@ -174,7 +179,7 @@ func (s *Server) setReplyStatus(w http.ResponseWriter, r *http.Request, tx Tx) e
 	if body.Status != "visible" && body.Status != "hidden" && body.Status != "removed" {
 		return web.InvalidField("/status", "Status must be visible, hidden, or removed.")
 	}
-	cur, err := tx.GetReply(r.Context(), id)
+	cur, locked, err := lockedReply(r.Context(), tx, id)
 	if err != nil {
 		return err
 	}
@@ -194,6 +199,9 @@ func (s *Server) setReplyStatus(w http.ResponseWriter, r *http.Request, tx Tx) e
 	}
 	if cur.Status == "removed" && body.Status != "removed" {
 		return web.Problem(web.InvalidTransition, "A removed reply stays removed.")
+	}
+	if !locked {
+		return pgx.ErrNoRows
 	}
 	updated, err := tx.SetReplyStatus(r.Context(), cur.ID, body.Status)
 	if err != nil {
