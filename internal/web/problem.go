@@ -115,18 +115,24 @@ func InvalidField(pointer, format string, args ...any) *Error {
 	return Invalid(FieldError{Pointer: pointer, Message: fmt.Sprintf(format, args...)})
 }
 
-// WriteProblem writes p as application/problem+json.
-func WriteProblem(w http.ResponseWriter, r *http.Request, p *Error) {
+// Body is the problem details object of e, without the members of a request.
+func (e *Error) Body() map[string]any {
 	body := map[string]any{}
-	for k, v := range p.Extra {
+	for k, v := range e.Extra {
 		body[k] = v
 	}
-	body["type"] = ProblemBase + p.Kind.Suffix
-	body["title"] = p.Kind.Title
-	body["status"] = p.Kind.Status
-	if p.Detail != "" {
-		body["detail"] = p.Detail
+	body["type"] = ProblemBase + e.Kind.Suffix
+	body["title"] = e.Kind.Title
+	body["status"] = e.Kind.Status
+	if e.Detail != "" {
+		body["detail"] = e.Detail
 	}
+	return body
+}
+
+// WriteProblem writes p as application/problem+json.
+func WriteProblem(w http.ResponseWriter, r *http.Request, p *Error) {
+	body := p.Body()
 	body["instance"] = r.URL.Path
 	body["request_id"] = RequestID(r.Context())
 

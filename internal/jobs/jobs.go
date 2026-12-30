@@ -1,7 +1,7 @@
 // Package jobs writes and reads Job rows (commons docs/api.md section 3,
 // Job). An endpoint that starts a Job inserts the row in its own
-// transaction, with status queued. A worker, which is a separate
-// deployment, picks it up; this package never runs a Job.
+// transaction, with status queued. cmd/worker takes the kinds it has a
+// handler for (worker.Queue); this package never runs a Job.
 package jobs
 
 import (
@@ -55,9 +55,8 @@ func nullable(s string) any {
 }
 
 // Insert writes a queued Job with q, which should be the transaction of the
-// change that starts it, and returns its id. Sending the job id to the queue
-// is the worker side's sweeper's task until a sender is wired in: it re-sends
-// jobs left queued (api.md flow 2, Queue and storage).
+// change that starts it, and returns its id. The worker looks for
+// queued Jobs in the database, so nothing has to be sent.
 func Insert(ctx context.Context, q db.Q, n New) (string, error) {
 	params := n.Params
 	if params == nil {

@@ -23,7 +23,7 @@ merge; `master` is a separate history and is not included here.
 | Auth | Bearer tokens verified against the issuer (`OIDC_*`), or unsigned `dev:<name>` tokens when `DEV_AUTH=1` (local only, refused unless `APP_ENV=development`) |
 | Access | `access_check()` in the database over the scope chain Run → Course → Org → platform; permission names (e.g. `run.write`), never role names, in handlers |
 | Audit | An `AuditEvent` is written on every write |
-| Jobs | Endpoints that start work insert a queued `job` row in their own transaction. Nothing runs them yet; `cmd/worker` only does regular work |
+| Jobs | Endpoints that start work insert a queued `job` row in their own transaction. `cmd/worker` can take and run them, but has no handler for any kind yet, so they stay queued |
 | Uploads | S3/MinIO multipart store (`internal/uploads`), configured via `S3_*` variables; upload endpoints refuse calls when no store is configured |
 
 ### Access policies used in the tables
@@ -206,8 +206,8 @@ current revision.
 | `S3_ENDPOINT`, `S3_REGION` | Upload store endpoint/region | `https://s3.ap-south-1.amazonaws.com`, `ap-south-1` |
 | `S3_UPLOADS_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | Upload store bucket (access key/secret required when set) | unset = uploads disabled |
 
-`cmd/worker` reads only `DATABASE_URL` and `WORKER_INTERVAL`, how often it works (default `1m`, from
-`1s` through `1h`).
+`cmd/worker` reads only `DATABASE_URL`, `PROBLEM_BASE` and `WORKER_INTERVAL`, how often it does its
+regular work (default `1m`, from `1s` through `1h`).
 
 PostgreSQL 16+ is required. Put the database password in a password file
 (`%APPDATA%\postgresql\pgpass.conf` on Windows) rather than in the URL.
@@ -250,7 +250,7 @@ first for the QA folders).
 |---|---|
 | `cmd/api` | Server entry point (`main.go`) |
 | `cmd/migrate` | Migration tool |
-| `cmd/worker`, `internal/worker` | Regular work that no request starts: moving runs whose dates have come, ending enrolments whose end date has passed |
+| `cmd/worker`, `internal/worker` | Work that no request waits for: moving runs whose dates have come, ending enrolments whose end date has passed, and running queued Jobs (`queue.go`, needs pgdb's `20261230190000_job_queue`) |
 | `internal/server` | Route wiring (the endpoint tables above come from here) |
 | `internal/users`, `internal/roles` | Identity, consents, notices, erasure, user admin, roles/grants |
 | `internal/catalogue` | Orgs, courses, runs reads/writes |
@@ -307,8 +307,8 @@ made; the collection expects 404 for their reads until one does.
 ## Not in this service
 
 Job workers (revision builds, question-bank builds, repository creation and access sync,
-certificate issue, erasure) are separate services; this API only writes the queued `job`
-rows. Nothing runs them yet. Guardian messages for minors are not built: the email path is
+certificate issue, erasure): this API only writes the queued `job` rows. `cmd/worker` can run
+them, but the work of each kind is still to be written. Guardian messages for minors are not built: the email path is
 not designed, and a Job kind for them is proposed in
 [docs/proposals](docs/proposals/m18-guardian-notify.md). The other proposals there cover
 `user.login` and the search limits.
