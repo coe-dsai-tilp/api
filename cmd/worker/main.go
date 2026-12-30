@@ -1,4 +1,4 @@
-// Command worker does the regular work of Core that no request starts
+// Command worker does the work of Core that no request waits for
 // (internal/worker). Run it next to the API. More than one at a time is fine.
 package main
 
@@ -13,6 +13,7 @@ import (
 
 	"github.com/coe-dsai-tilp/api/internal/config"
 	"github.com/coe-dsai-tilp/api/internal/db"
+	"github.com/coe-dsai-tilp/api/internal/web"
 	"github.com/coe-dsai-tilp/api/internal/worker"
 )
 
@@ -31,6 +32,7 @@ func run(log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	web.ProblemBase = cfg.ProblemBase
 
 	pool, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -53,6 +55,18 @@ func run(log *slog.Logger) error {
 			return err
 		})
 	})
+	// Add a kind only when its handler does the whole Job. A Job of any other kind
+	// stays queued.
+	queue := worker.Queue{Pool: pool, Log: log, Handlers: map[string]worker.Handler{}}
+	if len(queue.Handlers) > 0 {
+		tasks.Go(func() { queue.Run(ctx) })
+		tasks.Go(func() {
+			worker.Every(ctx, log, "requeue lost jobs", cfg.Interval, time.Minute, func(ctx context.Context) error {
+				_, err := queue.RequeueLost(ctx)
+				return err
+			})
+		})
+	}
 	tasks.Wait()
 	log.Info("shutting down")
 	return nil

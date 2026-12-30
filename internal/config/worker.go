@@ -11,11 +11,13 @@ import (
 type Worker struct {
 	DatabaseURL string        // DATABASE_URL, required
 	Interval    time.Duration // WORKER_INTERVAL, default 1m
+	ProblemBase string        // PROBLEM_BASE, the same as the API's
 }
 
 // LoadWorker reads and checks the configuration of the worker.
 func LoadWorker() (Worker, error) {
-	c := Worker{DatabaseURL: os.Getenv("DATABASE_URL"), Interval: time.Minute}
+	c := Worker{DatabaseURL: os.Getenv("DATABASE_URL"), Interval: time.Minute,
+		ProblemBase: env("PROBLEM_BASE", "https://commons.example/problems/")}
 	if c.DatabaseURL == "" {
 		return c, errors.New("DATABASE_URL is not set")
 	}

@@ -1,6 +1,6 @@
-// Package worker does the work of Core that no request starts. Today that is
-// two tasks: moving Runs whose dates have come, and ending Enrolments whose end
-// date has passed. It does not run queued Jobs yet.
+// Package worker does the work of Core that no request waits for: moving Runs whose
+// dates have come, ending Enrolments whose end date has passed, and running queued
+// Jobs (Queue).
 package worker
 
 import (
