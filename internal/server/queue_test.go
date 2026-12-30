@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/coe-dsai-tilp/api/internal/web"
 	"github.com/coe-dsai-tilp/api/internal/worker"
@@ -176,24 +177,40 @@ func TestQueueUnusableProblem(t *testing.T) {
 	}
 }
 
+// cutter ends the connection on which fail_job is about to be called, once.
+type cutter struct {
+	e    *queueEnv
+	done bool
+}
+
+func (c *cutter) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(q.SQL, "fail_job") && !c.done {
+		c.done = true
+		c.e.exec(`SELECT pg_terminate_backend($1, 5000)`, conn.PgConn().PID())
+	}
+	return ctx
+}
+
+func (c *cutter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 // If the connection is cut when the problem is recorded, people still get to read it.
 func TestQueueCutWhileFailing(t *testing.T) {
-	var e *queueEnv
-	e = setupQueue(t, func(ctx context.Context, _ worker.Job) (worker.Save, error) {
-		return func(ctx context.Context, tx pgx.Tx) (any, []any, error) {
-			// All other connections of the worker, which fail_job will use.
-			_, err := e.pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-				WHERE datname = current_database() AND pid <> pg_backend_pid() AND pid = $1`, tx.Conn().PgConn().PID())
-			if err != nil {
-				return nil, nil, err
-			}
-			return nil, nil, web.Problem(web.Validation, "real reason")
-		}, nil
+	e := setupQueue(t, func(context.Context, worker.Job) (worker.Save, error) {
+		return nil, web.Problem(web.Validation, "real reason")
 	})
+	cut := &cutter{e: e}
+	cfg := e.queue.Pool.Config()
+	cfg.ConnConfig.Tracer = cut
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	e.queue.Pool = pool
 	id := e.add()
 	e.run(id, "failed 1")
-	if s := e.scalar(`SELECT problem->>'detail' FROM job WHERE id = $1`, id); s != "real reason" {
-		t.Errorf("detail = %s", s)
+	if s := e.scalar(`SELECT problem->>'detail' FROM job WHERE id = $1`, id); s != "real reason" || !cut.done {
+		t.Errorf("detail = %s, cut %v", s, cut.done)
 	}
 }
 

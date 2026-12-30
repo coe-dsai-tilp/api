@@ -156,10 +156,10 @@ func (q Queue) do(ctx context.Context, job Job) {
 	}
 }
 
-// fail records that a try did not work. It asks twice, in case the connection was cut.
+// fail records that a try did not work. It asks again if the connection was cut.
 // Only a problem that cannot be stored, such as one with a zero byte in it, is replaced.
 func (q Queue) fail(ctx context.Context, job Job, problem map[string]any, again bool) (status string, err error) {
-	for range 2 {
+	for range 3 {
 		body, jerr := json.Marshal(problem)
 		if jerr != nil {
 			body, _ = json.Marshal(internal())
