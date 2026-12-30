@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -144,10 +145,6 @@ func (q Queue) do(ctx context.Context, job Job) {
 		problem, again = p.Body(), false
 	}
 	status, ferr := q.fail(ctx, job, problem, again)
-	if ferr != nil && !lost(ferr) {
-		// Perhaps the problem cannot be stored, such as one with a zero byte in it.
-		status, ferr = q.fail(ctx, job, internal(), again)
-	}
 	switch {
 	case lost(ferr):
 		log.Warn("job lost to another worker", "err", err)
@@ -159,10 +156,25 @@ func (q Queue) do(ctx context.Context, job Job) {
 	}
 }
 
+// fail records that a try did not work. It asks twice, in case the connection was cut.
+// Only a problem that cannot be stored, such as one with a zero byte in it, is replaced.
 func (q Queue) fail(ctx context.Context, job Job, problem map[string]any, again bool) (status string, err error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callLimit)
-	defer cancel()
-	err = q.Pool.QueryRow(ctx, `SELECT fail_job($1, $2, $3, $4)`, job.ID, job.Attempt, problem, again).Scan(&status)
+	for range 2 {
+		body, jerr := json.Marshal(problem)
+		if jerr != nil {
+			body, _ = json.Marshal(internal())
+		}
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callLimit)
+		err = q.Pool.QueryRow(fctx, `SELECT fail_job($1, $2, $3, $4)`, job.ID, job.Attempt, body, again).Scan(&status)
+		cancel()
+		if err == nil || lost(err) {
+			break
+		}
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && strings.HasPrefix(pe.Code, "22") { // data exception
+			problem = internal()
+		}
+	}
 	return status, err
 }
 

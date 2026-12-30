@@ -176,6 +176,27 @@ func TestQueueUnusableProblem(t *testing.T) {
 	}
 }
 
+// If the connection is cut when the problem is recorded, people still get to read it.
+func TestQueueCutWhileFailing(t *testing.T) {
+	var e *queueEnv
+	e = setupQueue(t, func(ctx context.Context, _ worker.Job) (worker.Save, error) {
+		return func(ctx context.Context, tx pgx.Tx) (any, []any, error) {
+			// All other connections of the worker, which fail_job will use.
+			_, err := e.pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+				WHERE datname = current_database() AND pid <> pg_backend_pid() AND pid = $1`, tx.Conn().PgConn().PID())
+			if err != nil {
+				return nil, nil, err
+			}
+			return nil, nil, web.Problem(web.Validation, "real reason")
+		}, nil
+	})
+	id := e.add()
+	e.run(id, "failed 1")
+	if s := e.scalar(`SELECT problem->>'detail' FROM job WHERE id = $1`, id); s != "real reason" {
+		t.Errorf("detail = %s", s)
+	}
+}
+
 // What Save wrote is gone if the Job cannot be finished with it.
 func TestQueueSavesAllOrNothing(t *testing.T) {
 	var e *queueEnv
