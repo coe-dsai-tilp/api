@@ -52,8 +52,8 @@ func TestPermissionHolders(t *testing.T) {
 		}
 	}
 
-	// The two others that the forum needs. Nobody may hold them here.
-	for _, p := range []string{"report.handle", "grievance.handle"} {
+	// The other permissions that the forum checks. Nobody may hold them here.
+	for _, p := range []string{"report.handle", "grievance.handle", "note.create", "note.read", "post.moderate", "infraction.record"} {
 		r := get(forumToken, "?permission="+p+"&run="+runID)
 		e.expect(r, 200, "")
 		if _, ok := r.body["users"].([]any); !ok {
