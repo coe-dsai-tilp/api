@@ -29,32 +29,35 @@ type ThreadType struct {
 // ReportedPostRecord is a snapshot of a reported discussion post or reply.
 // RLS restricts SELECT to post_report handlers only.
 type ReportedPostRecord struct {
-	ReportID  string     `json:"report_id"`
-	AuthorID  string     `json:"author_id"`
-	Title     *string    `json:"title,omitempty"`
-	Body      string     `json:"body"`
-	PostedAt  time.Time  `json:"-"`
-	EditedAt  *time.Time `json:"-"`
-	CreatedAt time.Time  `json:"-"`
+	ReportID   string     `json:"report_id"`
+	AuthorID   string     `json:"author_id"`
+	AuthorName string     `json:"author_name,omitempty"`
+	Title      *string    `json:"title,omitempty"`
+	Body       string     `json:"body"`
+	PostedAt   time.Time  `json:"-"`
+	EditedAt   *time.Time `json:"-"`
+	CreatedAt  time.Time  `json:"-"`
 }
 
 type ReportedPostView struct {
-	AuthorID  string   `json:"author_id"`
-	Title     *string  `json:"title,omitempty"`
-	Body      string   `json:"body"`
-	PostedAt  ist.Time `json:"posted_at"`
-	EditedAt  ist.Time `json:"edited_at"`
-	CreatedAt ist.Time `json:"created_at"`
+	AuthorID   string   `json:"author_id"`
+	AuthorName string   `json:"author_name,omitempty"`
+	Title      *string  `json:"title,omitempty"`
+	Body       string   `json:"body"`
+	PostedAt   ist.Time `json:"posted_at"`
+	EditedAt   ist.Time `json:"edited_at"`
+	CreatedAt  ist.Time `json:"created_at"`
 }
 
 func (r ReportedPostRecord) view() *ReportedPostView {
 	return &ReportedPostView{
-		AuthorID:  r.AuthorID,
-		Title:     r.Title,
-		Body:      r.Body,
-		PostedAt:  ist.Of(r.PostedAt),
-		EditedAt:  ist.OfPtr(r.EditedAt),
-		CreatedAt: ist.Of(r.CreatedAt),
+		AuthorID:   r.AuthorID,
+		AuthorName: r.AuthorName,
+		Title:      r.Title,
+		Body:       r.Body,
+		PostedAt:   ist.Of(r.PostedAt),
+		EditedAt:   ist.OfPtr(r.EditedAt),
+		CreatedAt:  ist.Of(r.CreatedAt),
 	}
 }
 
@@ -158,6 +161,7 @@ type ThreadRecord struct {
 	UpdatedAt      time.Time           `json:"-"`
 	ReplyCount     int                 `json:"reply_count"`
 	ReportedPost   *ReportedPostRecord `json:"-"`
+	Names          map[string]string   `json:"-"`
 }
 
 // ThreadCan reports what the caller may do on a thread right now.
@@ -210,6 +214,7 @@ type ThreadView struct {
 	UpdatedAt      ist.Time          `json:"updated_at"`
 	ReplyCount     int               `json:"reply_count"`
 	ReportedPost   *ReportedPostView `json:"reported_post,omitempty"`
+	Names          map[string]string `json:"names,omitempty"`
 	Can            *ThreadCan        `json:"can,omitempty"`
 	Warnings       []string          `json:"warnings,omitempty"`
 }
@@ -262,6 +267,7 @@ func (r ThreadRecord) view() ThreadView {
 		UpdatedAt:      ist.Of(r.UpdatedAt),
 		ReplyCount:     r.ReplyCount,
 		ReportedPost:   rp,
+		Names:          r.Names,
 	}
 }
 

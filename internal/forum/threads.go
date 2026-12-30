@@ -349,6 +349,10 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 			out.ReportedPost = rp
 		}
 	}
+	s.hydrateThreadNames(r.Context(), tx, &out)
+	if out.AuthorName == "" {
+		out.AuthorName = state.Caller.DisplayName
+	}
 	view := threadViewForCaller(out, state)
 	if out.Type == "staff_note" && scope != nil {
 		view.Warnings = s.audienceWarnings(r.Context(), cleanAudience, scope)
@@ -728,13 +732,7 @@ func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg 
 	names := s.resolveNames(r.Context(), tx, threadUserIDs(page.Items))
 	items := make([]ThreadView, 0, len(page.Items))
 	for _, it := range page.Items {
-		it.AuthorName = names[it.AuthorID]
-		if it.AssigneeID != nil {
-			if n, ok := names[*it.AssigneeID]; ok {
-				cp := n
-				it.AssigneeName = &cp
-			}
-		}
+		populateThreadNames(&it, names)
 		items = append(items, threadViewForCaller(it, state))
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -1132,19 +1130,52 @@ func threadUserIDs(items []ThreadRecord) []string {
 		if it.AssigneeID != nil {
 			ids = append(ids, *it.AssigneeID)
 		}
+		ids = append(ids, it.Audience...)
+		ids = append(ids, it.Participants...)
+		if it.ReportedPost != nil && it.ReportedPost.AuthorID != "" {
+			ids = append(ids, it.ReportedPost.AuthorID)
+		}
 	}
 	return ids
 }
 
-func (s *Server) hydrateThreadNames(ctx context.Context, tx Tx, target *ThreadRecord) {
-	names := s.resolveNames(ctx, tx, threadUserIDs([]ThreadRecord{*target}))
-	target.AuthorName = names[target.AuthorID]
+func populateThreadNames(target *ThreadRecord, names map[string]string) {
+	if n, ok := names[strings.ToLower(target.AuthorID)]; ok {
+		target.AuthorName = n
+	}
 	if target.AssigneeID != nil {
-		if n, ok := names[*target.AssigneeID]; ok {
+		if n, ok := names[strings.ToLower(*target.AssigneeID)]; ok {
 			cp := n
 			target.AssigneeName = &cp
 		}
 	}
+	extra := map[string]string{}
+	add := func(id string) {
+		key := strings.ToLower(id)
+		if n, ok := names[key]; ok && n != "" {
+			extra[id] = n
+		}
+	}
+	for _, id := range target.Audience {
+		add(id)
+	}
+	for _, id := range target.Participants {
+		add(id)
+	}
+	if target.ReportedPost != nil && target.ReportedPost.AuthorID != "" {
+		if n, ok := names[strings.ToLower(target.ReportedPost.AuthorID)]; ok {
+			target.ReportedPost.AuthorName = n
+		}
+		add(target.ReportedPost.AuthorID)
+	}
+	if len(extra) > 0 {
+		target.Names = extra
+	}
+}
+
+func (s *Server) hydrateThreadNames(ctx context.Context, tx Tx, target *ThreadRecord) {
+	names := s.resolveNames(ctx, tx, threadUserIDs([]ThreadRecord{*target}))
+	populateThreadNames(target, names)
 }
 
 func (s *Server) resolveNames(ctx context.Context, tx Tx, rawIDs []string) map[string]string {
