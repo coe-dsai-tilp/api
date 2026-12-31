@@ -10,6 +10,7 @@ import (
 	"archive/zip"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -43,6 +44,7 @@ const (
 	maxPart = 255 // bytes of one part of a path, as on a disk
 	// maxDirectory is for the list of files in the ZIP, which is read into memory.
 	maxDirectory = 16 << 20
+	maxEntries   = maxDirectory / 46 // the least that one entry needs in the list
 	maxManifest  = 1 << 20
 	maxDepth     = 20 // folders in folders
 	maxFolders   = 5_000
@@ -145,10 +147,42 @@ func (in *input) ReadAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
+// stated is the number of files that the ZIP says it has. The zip package makes room for
+// that many before it reads the first, so a false number costs a lot of memory.
+func (in *input) stated() uint64 {
+	const end, locator, end64 = 22, 20, 56
+	tail := make([]byte, min(in.size, 65<<10)) // where the zip package looks
+	from := in.size - int64(len(tail))
+	if n, err := in.ReadAt(tail, from); n < len(tail) && err != nil {
+		return 0 // the zip package says what is wrong
+	}
+	var most uint64
+	// More than one place can look like the end, so the largest number counts.
+	for i := 0; i+end <= len(tail); i++ {
+		if string(tail[i:i+4]) != "PK\x05\x06" {
+			continue
+		}
+		var loc [locator]byte
+		var rec [end64]byte
+		if at := from + int64(i) - locator; at < 0 {
+			continue
+		} else if n, _ := in.ReadAt(loc[:], at); n < locator || string(loc[:4]) != "PK\x06\x07" {
+			continue
+		}
+		if n, _ := in.ReadAt(rec[:], int64(binary.LittleEndian.Uint64(loc[8:]))); n == end64 && string(rec[:4]) == "PK\x06\x06" {
+			most = max(most, binary.LittleEndian.Uint64(rec[32:]))
+		}
+	}
+	return most
+}
+
 // Open checks everything that can be known without unpacking: the names, kinds and
 // stated sizes of the files, and the manifest.
 func Open(ctx context.Context, r io.ReaderAt, size int64, limits Limits) (*Bundle, error) {
 	in := &input{ctx: ctx, r: r, size: size, left: maxDirectory, max: true}
+	if n := in.stated(); in.err == nil && n > maxEntries {
+		return nil, refuse("The ZIP lists too many files.")
+	}
 	zr, err := zip.NewReader(in, size)
 	in.max = false
 	switch {
@@ -277,9 +311,13 @@ func checkName(name string) string {
 		return "its name is too long."
 	case strings.ContainsFunc(name, unicode.IsControl):
 		return "its name has a control character in it."
+	case strings.ContainsFunc(name, func(r rune) bool { return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 }):
+		return "its name has a character in it that turns the direction of the text."
+	case strings.Contains(name, ".."):
+		return "its name must not have .. in it." // the content host refuses that anywhere
 	case strings.Contains(name, `\`):
 		return `its name has a \ in it. Make the ZIP with the file manager or 7-Zip.`
-	case strings.HasPrefix(name, "/"), len(name) > 1 && name[1] == ':' && unicode.IsLetter(rune(name[0])):
+	case strings.HasPrefix(name, "/"), len(name) > 2 && name[1:3] == ":/" && unicode.IsLetter(rune(name[0])):
 		return "its name must not begin at the root of a disk."
 	}
 	if strings.Count(strings.TrimSuffix(name, "/"), "/") > maxDepth {
@@ -289,8 +327,8 @@ func checkName(name string) string {
 		if len(part) > maxPart {
 			return "its name is too long."
 		}
-		if part == "" || part == "." || part == ".." {
-			return "its name must not have empty parts, . or .. in it."
+		if part == "" || part == "." {
+			return "its name must not have empty parts or a single . in it."
 		}
 	}
 	return ""

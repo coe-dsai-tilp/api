@@ -14,6 +14,8 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,8 +54,16 @@ func pack(t *testing.T, entries ...entry) []byte {
 	return buf.Bytes()
 }
 
+// good is a course of a.html and more, each of them a lesson.
 func good(more ...entry) []entry {
-	return append([]entry{{name: "manifest.json", body: oneItem}, {name: "a.html", body: "<p>A</p>"}}, more...)
+	items := []map[string]string{{"path": "a.html", "title": "A", "kind": "page"}}
+	for _, e := range more {
+		if e.name != "a.html" && !strings.HasSuffix(e.name, "/") && !junk(e.name) && len(items) < maxItems {
+			items = append(items, map[string]string{"path": e.name, "title": "B", "kind": "pdf"})
+		}
+	}
+	body, _ := json.Marshal(map[string]any{"items": items})
+	return append([]entry{{name: "manifest.json", body: string(body)}, {name: "a.html", body: "<p>A</p>"}}, more...)
 }
 
 func open(raw []byte, l Limits) (*Bundle, error) {
@@ -81,12 +91,15 @@ func TestRefused(t *testing.T) {
 		entries []entry
 		what    string
 	}{
-		"parent":        {good(entry{name: "../b.html"}), "empty parts, . or .."},
-		"inner parent":  {good(entry{name: "x/../../b.html"}), "empty parts, . or .."},
+		"parent":        {good(entry{name: "../b.html"}), "not have .. in it"},
+		"inner parent":  {good(entry{name: "x/../../b.html"}), "not have .. in it"},
 		"root":          {good(entry{name: "/etc/b.html"}), "root of a disk"},
 		"drive":         {good(entry{name: "C:/b.html"}), "root of a disk"},
 		"backslash":     {good(entry{name: `x\b.html`}), `\ in it`},
 		"control":       {good(entry{name: "b\n.html"}), "control character"},
+		"dots":          {good(entry{name: "notes..v2.pdf"}), "not have .. in it"},
+		"direction":     {good(entry{name: "a\u202egpj.html"}), "direction"},
+		"dot":           {good(entry{name: "x/./b.html"}), "a single ."},
 		"no utf-8":      {good(entry{name: "b\xff.html"}), "not UTF-8"},
 		"long part":     {good(entry{name: long}), "too long"},
 		"symlink":       {good(entry{name: "b.html", body: "/etc/passwd", change: func(h *zip.FileHeader) { h.SetMode(fs.ModeSymlink | 0o777) }}), "links and special"},
@@ -247,31 +260,51 @@ func TestOneFolderAround(t *testing.T) {
 	}
 }
 
+func TestDeepManifest(t *testing.T) {
+	_, err := open(pack(t, entry{name: "Manifest.json", body: oneItem}, entry{name: "a.html"}), DefaultLimits)
+	refused(t, err, "in small letters")
+	// A file two folders below its lesson, and one that is not in the folder of the others.
+	if _, err = open(pack(t, entry{name: "w/x/y/b.txt"}, entry{name: "manifest.json", body: `{"items": [{"path": "w/", "title": "A", "kind": "page"}]}`}), DefaultLimits); err != nil {
+		t.Fatal(err)
+	}
+	_, err = open(pack(t, entry{name: "x/y/manifest.json", body: oneItem}, entry{name: "x/y/a.html"}), DefaultLimits)
+	refused(t, err, "is in the folder \"y\"")
+}
+
 func TestManifest(t *testing.T) {
 	item := func(more string) string {
 		return `{"items": [{"path": "a.html", "title": "A", "kind": "page"` + more + `}]}`
 	}
 	for body, what := range map[string]string{
-		`{"items": []}`:              "no items",
-		`{"items": [}`:               "cannot be read",
-		`{"items": 5}`:               "must be a list",
-		`{"items": [5]}`:             "wrong kind of value (number",
-		item(`, "was": 5`):           "(number, was)",
-		`{"items": [], "items": []}`: "twice",
-		`{"items": [` + strings.Repeat("{},", 256) + `{}]}`:                                        "too many items",
-		`{"items": [{"path": "a.html", "title": "A", "kind": "` + strings.Repeat("क", 41) + `"}]}`: "1 to 40 characters",
-		oneItem + strings.Repeat(" ", 1<<20):                                                       "larger than 1 MB",
-		oneItem + `{}`:                                                                             "after its end",
-		`{"modules": [], "items": []}`:                                                             "modules",
-		item(`, "titel": "x"`):                                                                     "titel",
-		item(`, "starts_at": "2027-01-11"`):                                                        "Write it like",
-		item(`, "starts_at": "2027-01-11T09:00:00+05:30", "ends_at": "2027-01-11T09:00:00+05:30"`):                                       "after starts_at",
-		`{"items": [{"path": "b.html", "title": "A", "kind": "page"}]}`:                                                                  "not in the ZIP",
-		`{"items": [{"path": "w1", "title": "A", "kind": "page"}]}`:                                                                      "is a folder",
-		`{"items": [{"path": "manifest.json", "title": "A", "kind": "page"}]}`:                                                           "no lesson",
-		`{"items": [{"title": " ", "kind": ""}]}`:                                                                                        "path is required",
-		`{"items": [{"path": "a.html", "title": "A\u0000", "kind": "page"}]}`:                                                            "on one line",
-		`{"items": [{"path": "a.html", "title": "A", "kind": "p"}, {"path": "a.html", "title": "A", "kind": "p"}]}`:                      "same path",
+		`{"items": []}`:                       "no items",
+		`{"items": [}`:                        "cannot be read",
+		`{"items": 5}`:                        "must be a list",
+		`{"items": [5]}`:                      "wrong kind of value (number",
+		item(`, "was": 5`):                    "(number, was)",
+		`{"items": [], "items": []}`:          "twice",
+		"{\"items\": [], \"item\u017f\": []}": "is not known",
+		item(`, "starts_at": 5`):              "must be text",
+		`{"items": [{"path": "w1/", "title": "A", "kind": "page"}, {"path": "w1/b.txt", "title": "A", "kind": "page"}]}`: "is inside of item 0",
+		`{"items": [], "Items": []}`:                                                                                "small letters",
+		item(`, "flags": {"hidden": true, "Hidden": false}`):                                                        "small letters",
+		item(`, "flags": {"hidden": true, "hidden": false}`):                                                        "twice",
+		item(`, "was": "b.html"`):                                                                                   "was_in is the number",
+		`{"was_in": -1, "items": [{"path": "a.html", "title": "A", "kind": "page"}]}`:                               "was_in is the number",
+		`{"items": [{"path": "a.html", "title": "A", "kind": "vidoe"}]}`:                                            "one of page, pdf",
+		`{"items": [{"path": "a.html", "title": "Only A", "kind": "page"}]}`:                                        "w1/b.txt\": it belongs to no lesson",
+		`{"items": [` + strings.Repeat("{},", 256) + `{}]}`:                                                         "too many items",
+		oneItem + strings.Repeat(" ", 1<<20):                                                                        "larger than 1 MB",
+		oneItem + `{}`:                                                                                              "after its end",
+		`{"modules": [], "items": []}`:                                                                              "modules",
+		item(`, "titel": "x"`):                                                                                      "titel",
+		item(`, "starts_at": "2027-01-11"`):                                                                         "Write it like",
+		item(`, "starts_at": "2027-01-11T09:00:00+05:30", "ends_at": "2027-01-11T09:00:00+05:30"`):                  "after starts_at",
+		`{"items": [{"path": "b.html", "title": "A", "kind": "page"}]}`:                                             "not in the ZIP",
+		`{"items": [{"path": "w1", "title": "A", "kind": "page"}]}`:                                                 "is a folder",
+		`{"items": [{"path": "manifest.json", "title": "A", "kind": "page"}]}`:                                      "no lesson",
+		`{"items": [{"title": " ", "kind": ""}]}`:                                                                   "path is required",
+		`{"items": [{"path": "a.html", "title": "A\u0000", "kind": "page"}]}`:                                       "on one line",
+		`{"items": [{"path": "a.html", "title": "A", "kind": "p"}, {"path": "a.html", "title": "A", "kind": "p"}]}`: "same path",
 		`{"items": [{"path": "a.html", "title": "A", "kind": "p", "was": "x"}, {"path": "w1/", "title": "A", "kind": "p", "was": "x"}]}`: "was that one too",
 		"\xff":                     "not UTF-8",
 		item(`, "was": "x\u0000"`): "control character",
@@ -285,7 +318,7 @@ func TestManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := b.Number("a3f-0b2", nil, nil)
+	out, err := b.Number("a3f-0b2", nil)
 	if err != nil || !out[0].Flags.Teaser || out[0].StartsAt.Day() != 11 || out[0].EndsAt.Day() != 12 || out[0].ItemID != "a3f-0b2-00" {
 		t.Fatalf("got %+v, %v", out, err)
 	}
@@ -295,126 +328,148 @@ func TestManifest(t *testing.T) {
 	}
 }
 
-// Steps that a wrong guess would get wrong.
-func TestNumberRenames(t *testing.T) {
-	for _, c := range []struct{ uploads, want string }{
-		{"a d|a<d d<a|a d|a<d d<a", "a=00 d=01"}, // how to undo a swap
-		{"b|a b c<b|b<a c<b", ""},                // is c the one before, or the b of the last upload?
-		{"a b|c<a a b|c<a a<b", ""},
-		{"a b c|b<a c<b a<c", "b=00 c=01 a=02"},
-		{"e\u0301|x<\u00e9", "x=00"}, // the was of a manifest in another form
-	} {
-		var before []Lesson
-		var err error
-		for _, up := range strings.Split(c.uploads, "|") {
-			b := &Bundle{}
-			var m []map[string]string
-			for _, l := range strings.Fields(up) {
-				p, was, _ := strings.Cut(l, "<")
-				m = append(m, map[string]string{"path": p + ".html", "title": p, "kind": "page"})
-				if was != "" {
-					m[len(m)-1]["was"] = was + ".html"
-				}
-			}
-			body, _ := json.Marshal(map[string]any{"items": m})
-			files := []entry{{name: "manifest.json", body: string(body)}}
-			for _, l := range m {
-				files = append(files, entry{name: l["path"]})
-			}
-			if b, err = open(pack(t, files...), DefaultLimits); err != nil {
-				t.Fatal(err)
-			}
-			// used stays empty: the ids of before count without it.
-			if before, err = b.Number("a3f-0b2", before, nil); err != nil {
-				break
-			}
-		}
-		if c.want == "" {
-			refused(t, err, "this rename already")
+// story uploads one manifest after the other to a run. Each is "was_in lesson lesson...",
+// with a lesson as path or path<was. It returns path=number of the last revision.
+func story(t *testing.T, uploads ...string) (string, error) {
+	t.Helper()
+	var revisions [][]Lesson
+	for _, up := range uploads {
+		if up == "dates" { // a change of dates copies the revision
+			revisions = append(revisions, revisions[len(revisions)-1])
 			continue
 		}
-		var got []string
-		for _, l := range before {
-			got = append(got, strings.TrimSuffix(l.Path, ".html")+"="+strings.TrimPrefix(l.ItemID, "a3f-0b2-"))
+		words := strings.Fields(up)
+		m := map[string]any{}
+		if n, _ := strconv.Atoi(words[0]); n > 0 {
+			m["was_in"] = n
 		}
-		if err != nil || strings.Join(got, " ") != c.want {
-			t.Fatalf("%s: got %s, %v, want %s", c.uploads, got, err, c.want)
-		}
-	}
-}
-
-func TestNumber(t *testing.T) {
-	var before []Lesson
-	var used []string
-	// next uploads lessons, written as path or path<was, and returns path=number.
-	next := func(lessons ...string) (string, error) {
-		b := &Bundle{}
-		for _, l := range lessons {
+		var items []map[string]string
+		var files []entry
+		for _, l := range words[1:] {
 			p, was, _ := strings.Cut(l, "<")
-			b.Manifest.Items = append(b.Manifest.Items, Item{Path: p, Was: was, Title: p, Kind: "page"})
+			it := map[string]string{"path": p + ".html", "title": p, "kind": "page"}
+			if was != "" {
+				it["was"] = was + ".html"
+			}
+			items = append(items, it)
+			files = append(files, entry{name: p + ".html"})
 		}
-		out, err := b.Number("a3f-0b2", before, used)
+		m["items"] = items
+		body, _ := json.Marshal(m)
+		b, err := open(pack(t, append(files, entry{name: "manifest.json", body: string(body)})...), DefaultLimits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := b.Number("a3f-0b2", revisions)
 		if err != nil {
 			return "", err
 		}
 		// As it comes back from the database.
 		raw, _ := json.Marshal(out)
-		before = nil
-		if err := json.Unmarshal(raw, &before); err != nil {
+		var back []Lesson
+		if err := json.Unmarshal(raw, &back); err != nil {
 			t.Fatal(err)
 		}
-		var got []string
-		seen := map[string]bool{}
-		for _, l := range before {
-			if seen[l.ItemID] {
-				t.Fatalf("%s was given twice", l.ItemID)
-			}
-			seen[l.ItemID] = true
-			used = append(used, l.ItemID)
-			got = append(got, l.Path+"="+strings.TrimPrefix(l.ItemID, "a3f-0b2-"))
-		}
-		return strings.Join(got, " "), nil
+		revisions = append(revisions, back)
 	}
-	for _, c := range []struct{ upload, want string }{
-		{"a b<gone", "a=00 b=01"},     // the first revision: nothing to keep
-		{"b a c", "b=01 a=00 c=02"},   // another order
-		{"a d<b c", "a=00 d=01 c=02"}, // renamed
-		{"a d<b c", "a=00 d=01 c=02"}, // the same again
-		{"a<d d<a c", "a=01 d=00 c=02"},
-		{"a<d d<a c", "a=01 d=00 c=02"}, // a swap is not undone
-		{"a d", "a=01 d=00"},
-		{"a d c", "a=01 d=00 c=03"},   // a number is never used again
-		{"e<a a d", "e=01 a=04 d=00"}, // a new lesson at the old path
-		{"e<a a d", "e=01 a=04 d=00"},
-		{"f<e e a", "f=01 e=05 a=04"}, // a new lesson again
-		{"g<f f<a a", "g=01 f=04 a=06"},
-		{"g f<a", ""}, // is f the same as before, or a renamed again?
-		{"g f", "g=01 f=04"},
+	var got []string
+	seen := map[string]bool{}
+	for _, l := range revisions[len(revisions)-1] {
+		if seen[l.ItemID] {
+			t.Fatalf("%s was given twice", l.ItemID)
+		}
+		seen[l.ItemID] = true
+		got = append(got, strings.TrimSuffix(l.Path, ".html")+"="+strings.TrimPrefix(l.ItemID, "a3f-0b2-"))
+	}
+	return strings.Join(got, " "), nil
+}
+
+func TestNumber(t *testing.T) {
+	const none, nothing, already, newer = "no revision yet", "has no lesson at", "has this rename already", "but the current revision is"
+	for _, c := range []struct{ uploads, want string }{
+		{"0 a b", "a=00 b=01"},
+		{"0 a b|0 b a c", "b=01 a=00 c=02"},
+		{"0 a b|1 a d<b c", "a=00 d=01 c=02"},
+		{"0 a b|1 a<b b<a", "a=01 b=00"},
+		{"0 a b|1 a<b b<a|0 a b|3 a<b b<a", "a=00 b=01"}, // undone
+		{"0 a b c|0 a b|0 a b c", "a=00 b=01 c=03"},      // a number is never used again
+		{"0 a|1 e<a a", "e=00 a=01"},                     // a new lesson at the old path
+		{"0 a b c|1 b<a c<b a<c", "b=00 c=01 a=02"},
+		{"0 e\u0301|1 x<\u00e9", "x=00"}, // the same letter in two forms
+		{"0 \u00e9|1 x<e\u0301", "x=00"},
+
+		// A ZIP that is sent again renames nothing.
+		{"0 a b|1 a d<b c|1 a d<b c", "a=00 d=01 c=02"},
+		{"0 a b|1 a<b b<a|1 a<b b<a", "a=01 b=00"},
+		{"0 a b|1 a<b b<a|dates|1 a<b b<a", "a=01 b=00"},
+		{"0 1 2 3|1 1 2<1 3<2 4<3|0 1 2 3 4|1 1 2<1 3<2 4<3", "1=03 2=00 3=01 4=02"},
+
+		// The first revision has nothing before it, and must not count as a rename that
+		// is still to be done.
+		{"1 a<b b<a", none},
+		{"5 a b<gone", none},
+		{"0 a b|1 c<gone b", nothing},
+
+		// An author who writes the new number, and leaves the old renames in.
+		{"0 a b|1 a<b b<a|2 a<b b<a", already},
+		{"0 a b d|1 a<b b<a d|2 a<b b<a e<d", already},
+		{"0 a b|1 a<b b<a|dates|3 a<b b<a", already},
+
+		// A ZIP that was made for an older revision.
+		{"0 a b|0 a b c|1 d<a b c", newer},
+		{"0 a b|9 c<a b", newer},
+		{"0 a b|1 c<a b|1 c<b a", newer},
+		{"0 a b|1 a<b b<a|1 a<b b<a c", newer},
+		{"0 a b|1 a<b b<a|1 a<b b", newer},
+		{"0 a b|1 x<a a<b|1 x<a a b", newer},
+		{"0 a b c|1 x<a b<c c<b|1 x<a b c", newer},
+		{"0 a b|1 a<b b<a|dates|2 a<b b<a", newer},
+		{"0 a b|1 c<a b|2 c<b b<c|1 c<a b", newer}, // the ids have moved since
+		{"0 a b|1 a<b b<a|0 a b|3 a<b b<a|1 a<b b<a", newer},
 	} {
-		got, err := next(strings.Fields(c.upload)...)
-		if c.want == "" {
-			refused(t, err, "this rename already")
-			continue
-		}
-		if err != nil || got != c.want {
-			t.Fatalf("%s: got %s, %v, want %s", c.upload, got, err, c.want)
+		up := strings.Split(c.uploads, "|")
+		got, err := story(t, up...)
+		if slices.Contains([]string{none, nothing, already, newer}, c.want) {
+			refused(t, err, c.want)
+		} else if err != nil || got != c.want {
+			t.Fatalf("%s: got %s, %v, want %s", c.uploads, got, err, c.want)
 		}
 	}
-	_, err := next("x<nowhere")
-	refused(t, err, "no lesson at")
-	if _, err = next("g", "f<g", "a"); err != nil {
-		t.Fatal(err)
-	}
-	_, err = next("h<f", "f<g", "g", "a")
-	refused(t, err, "this rename already")
+
+	b := &Bundle{Manifest: Manifest{Items: Items{{Path: "a"}, {Path: "new"}}}}
+	var all []Lesson
 	for i := range 256 {
-		used = append(used, fmt.Sprintf("a3f-0b2-%02x", i))
+		l := Lesson{}
+		l.ItemID, l.Path = fmt.Sprintf("a3f-0b2-%02x", i), fmt.Sprint(i)
+		all = append(all, l)
 	}
-	if _, err := next("a"); err != nil {
-		t.Fatal(err)
-	}
-	_, err = next("a", "new")
+	_, err := b.Number("a3f-0b2", [][]Lesson{all, {}})
 	refused(t, err, "all 256 item numbers")
+	// With one number used up less, only one new lesson fits.
+	_, err = b.Number("a3f-0b2", [][]Lesson{all[:255], {}})
+	refused(t, err, "all 256 item numbers")
+	b.Manifest.Items = b.Manifest.Items[:1]
+	if out, err := b.Number("a3f-0b2", [][]Lesson{all[:255], {}}); err != nil || out[0].ItemID != "a3f-0b2-ff" {
+		t.Fatalf("got %+v, %v", out, err)
+	}
+}
+
+func TestStatedCount(t *testing.T) {
+	raw := pack(t, good()...)
+	end := bytes.LastIndex(raw, []byte("PK\x05\x06"))
+	rec := make([]byte, 56)
+	copy(rec, "PK\x06\x06")
+	binary.LittleEndian.PutUint64(rec[4:], 44)
+	binary.LittleEndian.PutUint64(rec[24:], 50_000_000)
+	binary.LittleEndian.PutUint64(rec[32:], 50_000_000)
+	loc := make([]byte, 20)
+	copy(loc, "PK\x06\x07")
+	binary.LittleEndian.PutUint64(loc[8:], uint64(end))
+	binary.LittleEndian.PutUint32(loc[16:], 1)
+	tail := bytes.Clone(raw[end:])
+	binary.LittleEndian.PutUint16(tail[10:], 0xffff)
+	_, err := open(slices.Concat(raw[:end], rec, loc, tail), DefaultLimits)
+	refused(t, err, "lists too many files")
 }
 
 type scanner func(body string) (string, error)
@@ -458,11 +513,11 @@ func TestScan(t *testing.T) {
 	refused(t, err, "w1/large.pdf\": it could not be checked")
 	refused(t, err, "w1/locked.pdf\": it has a password")
 	// Each file at a limit can take long, so it does not go on for ever.
-	many := good()
+	var many []entry
 	for i := range 20 {
 		many = append(many, entry{name: fmt.Sprintf("%d.pdf", i)})
 	}
-	b2, err := open(pack(t, many...), DefaultLimits)
+	b2, err := open(pack(t, good(many...)...), DefaultLimits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +611,7 @@ func TestStopsInside(t *testing.T) {
 	blocks = append(blocks, 1, 0, 0, 0xff, 0xff)
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
-	for _, e := range good() {
+	for _, e := range good(entry{name: "b.txt"})[:2] {
 		f, _ := w.Create(e.name)
 		f.Write([]byte(e.body))
 	}
@@ -592,7 +647,7 @@ func TestStopsInside(t *testing.T) {
 
 // What computers and people really put into a ZIP.
 func TestOrdinary(t *testing.T) {
-	b, err := open(pack(t, entry{name: "./"}, entry{name: "./manifest.json", body: oneItem}, entry{name: "./a.html"}, entry{name: "./1: Intro.PDF"},
+	b, err := open(pack(t, entry{name: "./"}, entry{name: "./manifest.json", body: `{"items": [{"path": "a.html", "title": "A", "kind": "page"}, {"path": "1: Intro.PDF", "title": "B", "kind": "pdf"}]}`}, entry{name: "./a.html"}, entry{name: "./1: Intro.PDF"},
 		entry{name: "./._a.html"}, entry{name: "./.git/config"}, entry{name: "./.gitignore"}, entry{name: "./Icon\r"}, entry{name: "./Thumbs.db"}), DefaultLimits)
 	if err != nil {
 		t.Fatal(err)
