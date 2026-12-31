@@ -244,6 +244,76 @@ The Postman collection in `postman/commons-api.postman_collection.json` exercise
 against a local server with `DEV_AUTH=1` and the demo seed (run `postman/qa-setup.sql`
 first for the QA folders).
 
+## Course uploads
+
+An author uploads a course as a ZIP. `internal/bundle` checks it, unpacks it and gives each
+lesson its id, and `internal/scan` looks for malware in every unpacked file. **Nothing uses
+them yet:** `revision.build` Jobs stay queued until the steps that store and publish a course
+are written too.
+
+The ZIP needs a `manifest.json` that lists the lessons. Its name and form are _(assumed)_:
+
+```json
+{"version": 1, "was_in": 3, "items": [
+  {"path": "week1/intro/", "title": "Welcome", "kind": "page", "flags": {"teaser": true}},
+  {"path": "week1/sampling.pdf", "title": "Sampling", "kind": "pdf",
+   "starts_at": "2027-01-11T09:00:00+05:30", "was": "week1/old-name.pdf"}
+]}
+```
+
+- `version` is the version of this format.
+- `path` is a file, or a folder (with `/` at the end) and all that is in it. Every file must
+  belong to a lesson, as learners could not open it otherwise.
+- `kind` is `page`, `pdf`, `slides`, `video`, `audio` or `notebook`.
+- `flags` can have `teaser`, `preview` and `hidden`.
+- `starts_at` and `ends_at` are optional. Dates set in the UI win over them, as commons says; that
+  comes with the publishing step. A `schedule.yaml` is refused for now, and dates in
+  the files themselves are not read.
+- `was` is for a renamed lesson: its path in revision `was_in`, which must be the current one.
+  The lesson then keeps its id, and learners keep their progress. Take `was` away again in the
+  next upload. Only the same ZIP may be sent again with it, as long as no id has moved since.
+  To do the same rename once more, such as to undo a swap, first upload the course as it is in the
+  current revision, without any `was`. Then upload the renamed one, with the new number in `was_in`.
+- A lesson cannot be inside of another.
+- Any other member is refused, `modules` too for now, and so is one that is there twice.
+
+Without `was`, a lesson keeps the id of its path. So an older ZIP brings back its files, but
+not the ids of that time: after a swap, each lesson gets the progress of the other.
+
+Limits _(assumed)_: 10,000 files, 5,000 folders, 2,000 MB for one file, 20 MB for a page, script or
+other text, 5 GB unpacked, 256 lessons over the life of a run. Only the kinds of files in `allowed`
+(`internal/bundle/bundle.go`) are let in. Links, encrypted files, and files that begin like a
+common program or archive are refused. The rest is for the scanner.
+
+The scanner is ClamAV's daemon, `clamd`, next to the worker, with `freshclam` for the
+signatures. A course that could not be scanned is never published. `clamd.conf` needs more than
+its defaults, or it calls large files clean without having read them:
+
+```
+StreamMaxLength 2000M
+MaxFileSize 2000M
+MaxScanSize 4000M
+MaxScanTime 1200000
+AlertExceedsMax yes
+AlertEncrypted yes
+MaxHTMLNormalize 100M
+MaxHTMLNoTags 100M
+MaxScriptNormalize 100M
+PCREMaxFileSize 2000M
+```
+
+Measured on a laptop with ClamAV 1.5.5: about 1 GB of memory at rest. A file of 2,000 MB
+takes 4 minutes and up to 2.8 GB of memory. clamd also needs 6 GB of free space in its temporary folder for each scan
+at a time. When that is full, it may call a file clean that it could not unpack. `scan.Clamd.Check` proves that the scanner works, and finds out when
+one of the first six settings is missing. clamd never says when a file was too large for the last
+four. To run it, with a clamd that listens on TCP:
+
+```sh
+CLAMD_ADDRESS=tcp://127.0.0.1:3310 CLAMD_MAX=2097152000 go test -v -run RealClamd ./internal/scan
+```
+
+clamd has no password, so its port must not be open to others.
+
 ## Layout
 
 | Path | Contents |
@@ -257,6 +327,7 @@ first for the QA folders).
 | `internal/runs`, `internal/content`, `internal/access` | Run lifecycle, content reads, flow-3 access decisions |
 | `internal/enrolments` | Enrolments, progress, completion, certificates |
 | `internal/revisions`, `internal/questionbank`, `internal/uploads`, `internal/jobs` | Revision/question-bank builds, uploads, job rows |
+| `internal/bundle`, `internal/scan` | Checking and unpacking the ZIP of a course, and scanning it with ClamAV (not in use yet) |
 | `internal/platform` | Settings and audit log |
 | `internal/internalapi`, `internal/service` | Internal service endpoints and credentials |
 | `internal/auth`, `internal/authz`, `internal/reauth` | Token verification, `access_check()` grants, recent-sign-in checks |
