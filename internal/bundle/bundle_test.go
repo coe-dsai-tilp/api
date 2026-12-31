@@ -285,26 +285,30 @@ func TestManifest(t *testing.T) {
 		"{\"version\": 1, \"items\": [], \"item\u017f\": []}": "is not known",
 		item(`, "starts_at": 5`):                              "must be text",
 		`{"version": 1, "items": [{"path": "w1/", "title": "A", "kind": "page"}, {"path": "w1/b.txt", "title": "A", "kind": "page"}]}`: "is inside of item 0",
-		`{"version": 1, "items": [], "Items": []}`:                                                                                "small letters",
-		item(`, "flags": {"hidden": true, "Hidden": false}`):                                                                      "small letters",
-		item(`, "flags": {"hidden": true, "hidden": false}`):                                                                      "twice",
-		item(`, "was": "b.html"`):                                                                                                 "was_in is the number",
-		`{"version": 1, "was_in": -1, "items": [{"path": "a.html", "title": "A", "kind": "page"}]}`:                               "was_in is the number",
-		`{"version": 1, "items": [{"path": "a.html", "title": "A", "kind": "vidoe"}]}`:                                            "one of page, pdf",
-		`{"version": 1, "items": [{"path": "a.html", "title": "Only A", "kind": "page"}]}`:                                        "w1/b.txt\": it belongs to no lesson",
-		`{"version": 1, "items": [` + strings.Repeat("{},", 256) + `{}]}`:                                                         "too many items",
-		oneItem + strings.Repeat(" ", 1<<20):                                                                                      "larger than 1 MB",
-		oneItem + `{}`:                                                                                                            "after its end",
-		`{"version": 1, "modules": [], "items": []}`:                                                                              "modules",
-		item(`, "titel": "x"`):                                                                                                    "titel",
-		item(`, "starts_at": "2027-01-11"`):                                                                                       "Write it like",
-		item(`, "starts_at": "2027-01-11T09:00:00+05:30", "ends_at": "2027-01-11T09:00:00+05:30"`):                                "after starts_at",
-		`{"version": 1, "items": [{"path": "b.html", "title": "A", "kind": "page"}]}`:                                             "not in the ZIP",
-		`{"version": 1, "items": [{"path": "w1", "title": "A", "kind": "page"}]}`:                                                 "is a folder",
-		`{"version": 1, "items": [{"path": "manifest.json", "title": "A", "kind": "page"}]}`:                                      "not in the ZIP",
-		`{"version": 1, "items": [{"title": " ", "kind": ""}]}`:                                                                   "path is required",
-		`{"version": 1, "items": [{"path": "a.html", "title": "A\u0000", "kind": "page"}]}`:                                       "on one line",
-		`{"version": 1, "items": [{"path": "a.html", "title": "A", "kind": "p"}, {"path": "a.html", "title": "A", "kind": "p"}]}`: "same path",
+		`{"version": 1, "items": [], "Items": []}`:                                                  "small letters",
+		item(`, "flags": {"hidden": true, "Hidden": false}`):                                        "small letters",
+		item(`, "flags": {"hidden": true, "hidden": false}`):                                        "twice",
+		item(`, "was": "b.html"`):                                                                   "was_in is the number",
+		`{"version": 1, "was_in": -1, "items": [{"path": "a.html", "title": "A", "kind": "page"}]}`: "was_in is the number",
+		`{"version": 1, "items": [{"path": "a.html", "title": "A", "kind": "vidoe"}]}`:              "one of page, pdf",
+		`{"version": 1, "items": [{"path": "a.html", "title": "Only A", "kind": "page"}]}`:          "w1/b.txt\": it belongs to no lesson",
+		`{"version": 1, "items": [` + strings.Repeat("{},", 256) + `{}]}`:                           "too many items",
+		oneItem + strings.Repeat(" ", 1<<20):                                                        "larger than 1 MB",
+		oneItem + `{}`:                                                                              "after its end",
+		`{"version": 1, "modules": [], "items": []}`:                                                "modules are not supported yet",
+		// These once had no end, or took minutes.
+		`{"version": 1, "items": [{"path": "/a.html", "title": "A", "kind": "page"}]}`:                               "root of a disk",
+		`{"version": 1, "items": [{"path": "//", "title": "A", "kind": "page"}]}`:                                    "root of a disk",
+		`{"version": 1, "items": [{"path": "` + strings.Repeat("b/", 400_000) + `", "title": "A", "kind": "page"}]}`: "too long",
+		item(`, "titel": "x"`):              "titel",
+		item(`, "starts_at": "2027-01-11"`): "Write it like",
+		item(`, "starts_at": "2027-01-11T09:00:00+05:30", "ends_at": "2027-01-11T09:00:00+05:30"`):                                                     "after starts_at",
+		`{"version": 1, "items": [{"path": "b.html", "title": "A", "kind": "page"}]}`:                                                                  "not in the ZIP",
+		`{"version": 1, "items": [{"path": "w1", "title": "A", "kind": "page"}]}`:                                                                      "is a folder",
+		`{"version": 1, "items": [{"path": "manifest.json", "title": "A", "kind": "page"}]}`:                                                           "not in the ZIP",
+		`{"version": 1, "items": [{"title": " ", "kind": ""}]}`:                                                                                        "path is required",
+		`{"version": 1, "items": [{"path": "a.html", "title": "A\u0000", "kind": "page"}]}`:                                                            "on one line",
+		`{"version": 1, "items": [{"path": "a.html", "title": "A", "kind": "p"}, {"path": "a.html", "title": "A", "kind": "p"}]}`:                      "same path",
 		`{"version": 1, "items": [{"path": "a.html", "title": "A", "kind": "p", "was": "x"}, {"path": "w1/", "title": "A", "kind": "p", "was": "x"}]}`: "was that one too",
 		"\xff":                        "not UTF-8",
 		`{"items": []}`:               "version must be 1",
@@ -397,7 +401,10 @@ func TestNumber(t *testing.T) {
 		{"0 a b c|0 a b|0 a b c", "a=00 b=01 c=03"},      // a number is never used again
 		{"0 a|1 e<a a", "e=00 a=01"},                     // a new lesson at the old path
 		{"0 a b c|1 b<a c<b a<c", "b=00 c=01 a=02"},
-		{"0 e\u0301|1 x<\u00e9", "x=00"}, // the same letter in two forms
+		{"0 a|1 b<a a|2 b c<a", "b=00 c=01"}, // another lesson with the same old path
+		{"0 a|1 b<a a|2 c<b d<a", "c=00 d=01"},
+		{"0 1 2 3|1 1 2<1 3<2 4<3|0 1 2 3 4|3 1 2<1 3<2 4<3 5<4", "1=04 2=03 3=00 4=01 5=02"}, // as the message says
+		{"0 e\u0301|1 x<\u00e9", "x=00"},                                                      // the same letter in two forms
 		{"0 \u00e9|1 x<e\u0301", "x=00"},
 
 		// A ZIP that is sent again renames nothing.
@@ -416,6 +423,9 @@ func TestNumber(t *testing.T) {
 		{"0 a b|1 a<b b<a|2 a<b b<a", already},
 		{"0 a b d|1 a<b b<a d|2 a<b b<a e<d", already},
 		{"0 a b|1 a<b b<a|dates|3 a<b b<a", already},
+		{"0 a|1 b<a a|2 c<a a", already}, // renamed again, with the was of the first time
+		{"0 a b|1 x<a a<b|2 y<a a", already},
+		{"0 1 2 3|1 1 2<1 3<2 4<3|2 1 2<1 3<2 4<3 5<4", already}, // a new one in front, twice
 
 		// A ZIP that was made for an older revision.
 		{"0 a b|0 a b c|1 d<a b c", newer},

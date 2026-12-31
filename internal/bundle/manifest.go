@@ -139,6 +139,8 @@ func unreadable(pointer string, err error) error {
 		bad.add(pointer, "starts_at and ends_at must be text, like \"2027-01-11T09:00:00+05:30\", not %s.", kind.Value)
 	case errors.As(err, &kind):
 		bad.add(pointer, "This has the wrong kind of value (%s, %s).", kind.Value, cmp.Or(kind.Field, "the whole"))
+	case strings.Contains(err.Error(), `unknown field "modules"`):
+		bad.add(pointer, "modules are not supported yet. List all lessons in items.")
 	default:
 		bad.add(pointer, "%s cannot be read: %s.", ManifestName, strings.TrimPrefix(err.Error(), "json: "))
 	}
@@ -188,6 +190,8 @@ func (b *Bundle) checkManifest() error {
 		switch {
 		case it.Path == "":
 			bad.add(at("path"), "path is required.")
+		case checkName(it.Path) != "":
+			bad.add(at("path"), "%q: %s", short(it.Path), checkName(it.Path))
 		case !has[it.Path] && has[it.Path+"/"]:
 			bad.add(at("path"), "%q is a folder. Write it with a / at the end.", short(it.Path))
 		case !has[it.Path]:
@@ -226,6 +230,9 @@ func (b *Bundle) checkManifest() error {
 	}
 	// The two could differ in who may see them.
 	for i, it := range items {
+		if !has[it.Path] {
+			continue // said above. Only the names in the ZIP are known to be short and to have an end
+		}
 		if in, ok := lessonOf(strings.TrimSuffix(it.Path, "/"), paths); ok && in != i {
 			bad.add(fmt.Sprintf("/manifest/items/%d/path", i), "%q is inside of item %d. A lesson cannot be in another.", short(it.Path), in)
 		}
@@ -242,9 +249,9 @@ func (b *Bundle) checkManifest() error {
 	return bad.err()
 }
 
-// lessonOf finds the item that holds the file, or whose folder does.
+// lessonOf finds the item that holds the file, or whose folder does. name has passed checkName.
 func lessonOf(name string, lessons map[string]int) (int, bool) {
-	for d := path.Dir(name); d != "."; d = path.Dir(d) {
+	for d := path.Dir(name); d != "." && d != "/"; d = path.Dir(d) {
 		if i, ok := lessons[d+"/"]; ok {
 			return i, true
 		}
@@ -352,9 +359,16 @@ func (b *Bundle) renames(revisions [][]Lesson) (bool, error) {
 	at := byPath(revisions[current-1])
 	if in == current {
 		var bad faults
+		kept := map[string]bool{} // the lessons of the current revision that this one goes on with
+		for _, it := range items {
+			kept[it.Path], kept[it.Was] = true, true
+		}
 		for i, it := range items {
-			if it.Was != "" && at[it.Path].Was == it.Was {
-				bad.add(fmt.Sprintf("/manifest/items/%d/was", i), "Revision %d has this rename already. Take this was away. To rename the same way once more, first upload the course without it.", current)
+			// Or the lesson was renamed again, and still names the path before the last one.
+			left := slices.ContainsFunc(revisions[current-1], func(l Lesson) bool { return l.Was == it.Was && !kept[l.Path] })
+			if it.Was != "" && (at[it.Path].Was == it.Was || left) {
+				// Both ways are said, as the wrong one moves ids.
+				bad.add(fmt.Sprintf("/manifest/items/%d/was", i), "Revision %d has this rename already. If nothing was renamed since then, take every was away. If something was, first upload the course as it is in revision %d, without any was. Then upload this one with only the new renames, and was_in %d.", current, current, current+1)
 			}
 		}
 		return true, bad.err()

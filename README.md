@@ -272,18 +272,18 @@ The ZIP needs a `manifest.json` that lists the lessons. Its name and form are _(
 - `was` is for a renamed lesson: its path in revision `was_in`, which must be the current one.
   The lesson then keeps its id, and learners keep their progress. Take `was` away again in the
   next upload. Only the same ZIP may be sent again with it, as long as no id has moved since.
-  To undo a swap of two lessons, upload the course once without `was`, and then swap them.
-  In between, each shows the progress of the other.
+  To do the same rename once more, such as to undo a swap, first upload the course as it is in the
+  current revision, without any `was`. Then upload the renamed one, with the new number in `was_in`.
 - A lesson cannot be inside of another.
 - Any other member is refused, `modules` too for now, and so is one that is there twice.
 
 Without `was`, a lesson keeps the id of its path. So an older ZIP brings back its files, but
-not the ids of that time.
+not the ids of that time: after a swap, each lesson gets the progress of the other.
 
 Limits _(assumed)_: 10,000 files, 5,000 folders, 2,000 MB for one file, 20 MB for a page, script or
 other text, 5 GB unpacked, 256 lessons over the life of a run. Only the kinds of files in `allowed`
 (`internal/bundle/bundle.go`) are let in. Links, encrypted files, and files that begin like a
-program or an archive are refused.
+common program or archive are refused. The rest is for the scanner.
 
 The scanner is ClamAV's daemon, `clamd`, next to the worker, with `freshclam` for the
 signatures. A course that could not be scanned is never published. `clamd.conf` needs more than
