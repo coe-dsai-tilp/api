@@ -80,7 +80,7 @@ type File struct {
 // Bundle is a ZIP that passed the checks of Open.
 type Bundle struct {
 	Manifest Manifest
-	Files    []File
+	Files    []File      // without the manifest
 	entries  []*zip.File // of Files, in the same order
 	folders  map[string]bool
 	limits   Limits

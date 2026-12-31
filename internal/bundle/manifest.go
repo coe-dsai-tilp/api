@@ -26,7 +26,7 @@ import (
 // bundle has a manifest, and what is in it, but not its name or form, so both are
 // _(assumed)_:
 //
-//	{"was_in": 3, "items": [
+//	{"version": 1, "was_in": 3, "items": [
 //	  {"path": "week1/intro/", "title": "Welcome", "kind": "page", "flags": {"teaser": true}},
 //	  {"path": "week1/sampling.pdf", "title": "Sampling", "kind": "pdf",
 //	   "starts_at": "2027-01-11T09:00:00+05:30", "was": "week1/old-name.pdf"}
@@ -47,8 +47,9 @@ var kinds = []string{"page", "pdf", "slides", "video", "audio", "notebook"}
 
 // Manifest is what an author writes.
 type Manifest struct {
-	Items Items `json:"items"`
-	WasIn int   `json:"was_in"`
+	Version int   `json:"version"`
+	Items   Items `json:"items"`
+	WasIn   int   `json:"was_in"`
 }
 
 // Items are the lessons in the order of the course.
@@ -111,6 +112,13 @@ func (b *Bundle) readManifest() error {
 	if _, err := dec.Token(); err != io.EOF {
 		return refuse("%s has something after its end.", ManifestName)
 	}
+	if b.Manifest.Version != 1 {
+		var bad faults
+		bad.add("/manifest/version", "version must be 1. It is the version of this format, not of the course.")
+		return bad.err()
+	}
+	// It is for us. Learners must not get it, as it names the hidden lessons.
+	b.Files, b.entries = slices.Delete(b.Files, at, at+1), slices.Delete(b.entries, at, at+1)
 	return b.checkManifest()
 }
 
@@ -180,8 +188,6 @@ func (b *Bundle) checkManifest() error {
 		switch {
 		case it.Path == "":
 			bad.add(at("path"), "path is required.")
-		case it.Path == ManifestName:
-			bad.add(at("path"), "%s is no lesson.", ManifestName)
 		case !has[it.Path] && has[it.Path+"/"]:
 			bad.add(at("path"), "%q is a folder. Write it with a / at the end.", short(it.Path))
 		case !has[it.Path]:
@@ -228,9 +234,6 @@ func (b *Bundle) checkManifest() error {
 	for _, f := range b.Files {
 		if len(bad) >= maxFaults {
 			break
-		}
-		if f.Path == ManifestName {
-			continue
 		}
 		if _, ok := lessonOf(f.Path, paths); !ok {
 			bad.add("/bundle", "%q: it belongs to no lesson. Put it into the folder of one, or leave it out.", short(f.Path))

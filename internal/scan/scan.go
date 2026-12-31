@@ -92,6 +92,9 @@ func (c Clamd) File(ctx context.Context, r io.Reader) (found string, err error) 
 		return "", errors.New("clamd found something without a name")
 	case isFound:
 		return name, nil
+	case strings.HasPrefix(answer, "INSTREAM size limit exceeded"):
+		// Trying again gives the same.
+		return "", fmt.Errorf("%w: StreamMaxLength of clamd is lower than Max", ErrTooLarge)
 	case answer == "stream: OK" && sendErr == nil:
 		return "", nil
 	}

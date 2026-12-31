@@ -93,6 +93,10 @@ func TestFile(t *testing.T) {
 	if found, err := (Clamd{addr, 100}).File(ctx, strings.NewReader("x")); found != "" || err == nil || errors.Is(err, ErrIncomplete) {
 		t.Fatalf("too slow: %q, %v", found, err)
 	}
+	addr, _ = fake(t, -1, "INSTREAM size limit exceeded. ERROR\x00")
+	if found, err := (Clamd{addr, 100}).File(ctx, strings.NewReader("x")); found != "" || !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a lower limit in clamd: %q, %v", found, err)
+	}
 	addr, _ = fake(t, -1, "stream: Heuristics.Encrypted.PDF FOUND\x00")
 	if found, err := (Clamd{addr, 100}).File(ctx, strings.NewReader("x")); found != "" || !errors.Is(err, ErrEncrypted) {
 		t.Fatalf("a password: %q, %v", found, err)

@@ -29,7 +29,7 @@ type entry struct {
 	change     func(*zip.FileHeader)
 }
 
-const oneItem = `{"items": [{"path": "a.html", "title": "A", "kind": "page"}]}`
+const oneItem = `{"version": 1, "items": [{"path": "a.html", "title": "A", "kind": "page"}]}`
 
 func pack(t *testing.T, entries ...entry) []byte {
 	t.Helper()
@@ -62,7 +62,7 @@ func good(more ...entry) []entry {
 			items = append(items, map[string]string{"path": e.name, "title": "B", "kind": "pdf"})
 		}
 	}
-	body, _ := json.Marshal(map[string]any{"items": items})
+	body, _ := json.Marshal(map[string]any{"version": 1, "items": items})
 	return append([]entry{{name: "manifest.json", body: string(body)}, {name: "a.html", body: "<p>A</p>"}}, more...)
 }
 
@@ -216,7 +216,7 @@ func TestUnpack(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(dir, "w1/x/b.txt")); string(got) != text {
 		t.Fatal("another text came out")
 	}
-	if len(b.Files) != 3 || b.Files[2].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(text))) {
+	if len(b.Files) != 2 || b.Files[1].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(text))) {
 		t.Fatalf("got %+v", b.Files)
 	}
 	last := pack(t, good(entry{name: "b.txt", body: text})...)
@@ -255,7 +255,7 @@ func TestOneFolderAround(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Files[1].Path != "a.html" {
+	if b.Files[0].Path != "a.html" {
 		t.Fatalf("got %+v", b.Files)
 	}
 }
@@ -264,7 +264,7 @@ func TestDeepManifest(t *testing.T) {
 	_, err := open(pack(t, entry{name: "Manifest.json", body: oneItem}, entry{name: "a.html"}), DefaultLimits)
 	refused(t, err, "in small letters")
 	// A file two folders below its lesson, and one that is not in the folder of the others.
-	if _, err = open(pack(t, entry{name: "w/x/y/b.txt"}, entry{name: "manifest.json", body: `{"items": [{"path": "w/", "title": "A", "kind": "page"}]}`}), DefaultLimits); err != nil {
+	if _, err = open(pack(t, entry{name: "w/x/y/b.txt"}, entry{name: "manifest.json", body: `{"version": 1, "items": [{"path": "w/", "title": "A", "kind": "page"}]}`}), DefaultLimits); err != nil {
 		t.Fatal(err)
 	}
 	_, err = open(pack(t, entry{name: "x/y/manifest.json", body: oneItem}, entry{name: "x/y/a.html"}), DefaultLimits)
@@ -273,41 +273,43 @@ func TestDeepManifest(t *testing.T) {
 
 func TestManifest(t *testing.T) {
 	item := func(more string) string {
-		return `{"items": [{"path": "a.html", "title": "A", "kind": "page"` + more + `}]}`
+		return `{"version": 1, "items": [{"path": "a.html", "title": "A", "kind": "page"` + more + `}]}`
 	}
 	for body, what := range map[string]string{
-		`{"items": []}`:                       "no items",
-		`{"items": [}`:                        "cannot be read",
-		`{"items": 5}`:                        "must be a list",
-		`{"items": [5]}`:                      "wrong kind of value (number",
-		item(`, "was": 5`):                    "(number, was)",
-		`{"items": [], "items": []}`:          "twice",
-		"{\"items\": [], \"item\u017f\": []}": "is not known",
-		item(`, "starts_at": 5`):              "must be text",
-		`{"items": [{"path": "w1/", "title": "A", "kind": "page"}, {"path": "w1/b.txt", "title": "A", "kind": "page"}]}`: "is inside of item 0",
-		`{"items": [], "Items": []}`:                                                                                "small letters",
-		item(`, "flags": {"hidden": true, "Hidden": false}`):                                                        "small letters",
-		item(`, "flags": {"hidden": true, "hidden": false}`):                                                        "twice",
-		item(`, "was": "b.html"`):                                                                                   "was_in is the number",
-		`{"was_in": -1, "items": [{"path": "a.html", "title": "A", "kind": "page"}]}`:                               "was_in is the number",
-		`{"items": [{"path": "a.html", "title": "A", "kind": "vidoe"}]}`:                                            "one of page, pdf",
-		`{"items": [{"path": "a.html", "title": "Only A", "kind": "page"}]}`:                                        "w1/b.txt\": it belongs to no lesson",
-		`{"items": [` + strings.Repeat("{},", 256) + `{}]}`:                                                         "too many items",
-		oneItem + strings.Repeat(" ", 1<<20):                                                                        "larger than 1 MB",
-		oneItem + `{}`:                                                                                              "after its end",
-		`{"modules": [], "items": []}`:                                                                              "modules",
-		item(`, "titel": "x"`):                                                                                      "titel",
-		item(`, "starts_at": "2027-01-11"`):                                                                         "Write it like",
-		item(`, "starts_at": "2027-01-11T09:00:00+05:30", "ends_at": "2027-01-11T09:00:00+05:30"`):                  "after starts_at",
-		`{"items": [{"path": "b.html", "title": "A", "kind": "page"}]}`:                                             "not in the ZIP",
-		`{"items": [{"path": "w1", "title": "A", "kind": "page"}]}`:                                                 "is a folder",
-		`{"items": [{"path": "manifest.json", "title": "A", "kind": "page"}]}`:                                      "no lesson",
-		`{"items": [{"title": " ", "kind": ""}]}`:                                                                   "path is required",
-		`{"items": [{"path": "a.html", "title": "A\u0000", "kind": "page"}]}`:                                       "on one line",
-		`{"items": [{"path": "a.html", "title": "A", "kind": "p"}, {"path": "a.html", "title": "A", "kind": "p"}]}`: "same path",
-		`{"items": [{"path": "a.html", "title": "A", "kind": "p", "was": "x"}, {"path": "w1/", "title": "A", "kind": "p", "was": "x"}]}`: "was that one too",
-		"\xff":                     "not UTF-8",
-		item(`, "was": "x\u0000"`): "control character",
+		`{"version": 1, "items": []}`:                         "no items",
+		`{"version": 1, "items": [}`:                          "cannot be read",
+		`{"version": 1, "items": 5}`:                          "must be a list",
+		`{"version": 1, "items": [5]}`:                        "wrong kind of value (number",
+		item(`, "was": 5`):                                    "(number, was)",
+		`{"version": 1, "items": [], "items": []}`:            "twice",
+		"{\"version\": 1, \"items\": [], \"item\u017f\": []}": "is not known",
+		item(`, "starts_at": 5`):                              "must be text",
+		`{"version": 1, "items": [{"path": "w1/", "title": "A", "kind": "page"}, {"path": "w1/b.txt", "title": "A", "kind": "page"}]}`: "is inside of item 0",
+		`{"version": 1, "items": [], "Items": []}`:                                                                                "small letters",
+		item(`, "flags": {"hidden": true, "Hidden": false}`):                                                                      "small letters",
+		item(`, "flags": {"hidden": true, "hidden": false}`):                                                                      "twice",
+		item(`, "was": "b.html"`):                                                                                                 "was_in is the number",
+		`{"version": 1, "was_in": -1, "items": [{"path": "a.html", "title": "A", "kind": "page"}]}`:                               "was_in is the number",
+		`{"version": 1, "items": [{"path": "a.html", "title": "A", "kind": "vidoe"}]}`:                                            "one of page, pdf",
+		`{"version": 1, "items": [{"path": "a.html", "title": "Only A", "kind": "page"}]}`:                                        "w1/b.txt\": it belongs to no lesson",
+		`{"version": 1, "items": [` + strings.Repeat("{},", 256) + `{}]}`:                                                         "too many items",
+		oneItem + strings.Repeat(" ", 1<<20):                                                                                      "larger than 1 MB",
+		oneItem + `{}`:                                                                                                            "after its end",
+		`{"version": 1, "modules": [], "items": []}`:                                                                              "modules",
+		item(`, "titel": "x"`):                                                                                                    "titel",
+		item(`, "starts_at": "2027-01-11"`):                                                                                       "Write it like",
+		item(`, "starts_at": "2027-01-11T09:00:00+05:30", "ends_at": "2027-01-11T09:00:00+05:30"`):                                "after starts_at",
+		`{"version": 1, "items": [{"path": "b.html", "title": "A", "kind": "page"}]}`:                                             "not in the ZIP",
+		`{"version": 1, "items": [{"path": "w1", "title": "A", "kind": "page"}]}`:                                                 "is a folder",
+		`{"version": 1, "items": [{"path": "manifest.json", "title": "A", "kind": "page"}]}`:                                      "not in the ZIP",
+		`{"version": 1, "items": [{"title": " ", "kind": ""}]}`:                                                                   "path is required",
+		`{"version": 1, "items": [{"path": "a.html", "title": "A\u0000", "kind": "page"}]}`:                                       "on one line",
+		`{"version": 1, "items": [{"path": "a.html", "title": "A", "kind": "p"}, {"path": "a.html", "title": "A", "kind": "p"}]}`: "same path",
+		`{"version": 1, "items": [{"path": "a.html", "title": "A", "kind": "p", "was": "x"}, {"path": "w1/", "title": "A", "kind": "p", "was": "x"}]}`: "was that one too",
+		"\xff":                        "not UTF-8",
+		`{"items": []}`:               "version must be 1",
+		`{"version": 2, "items": []}`: "version must be 1",
+		item(`, "was": "x\u0000"`):    "control character",
 		item(`, "ends_at": "9999-12-31T23:59:59-10:00"`): "is in the year",
 		item(`, "ends_at": "tomorrow"`):                  "Write it like",
 	} {
@@ -323,7 +325,7 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("got %+v, %v", out, err)
 	}
 	// A Mac writes the name in two characters, the author's editor in one.
-	if _, err := open(pack(t, entry{name: "manifest.json", body: `{"items": [{"path": "é.html", "title": "A", "kind": "page"}]}`}, entry{name: "e\u0301.html"}), DefaultLimits); err != nil {
+	if _, err := open(pack(t, entry{name: "manifest.json", body: `{"version": 1, "items": [{"path": "é.html", "title": "A", "kind": "page"}]}`}, entry{name: "e\u0301.html"}), DefaultLimits); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -339,7 +341,7 @@ func story(t *testing.T, uploads ...string) (string, error) {
 			continue
 		}
 		words := strings.Fields(up)
-		m := map[string]any{}
+		m := map[string]any{"version": 1}
 		if n, _ := strconv.Atoi(words[0]); n > 0 {
 			m["was_in"] = n
 		}
@@ -647,12 +649,12 @@ func TestStopsInside(t *testing.T) {
 
 // What computers and people really put into a ZIP.
 func TestOrdinary(t *testing.T) {
-	b, err := open(pack(t, entry{name: "./"}, entry{name: "./manifest.json", body: `{"items": [{"path": "a.html", "title": "A", "kind": "page"}, {"path": "1: Intro.PDF", "title": "B", "kind": "pdf"}]}`}, entry{name: "./a.html"}, entry{name: "./1: Intro.PDF"},
+	b, err := open(pack(t, entry{name: "./"}, entry{name: "./manifest.json", body: `{"version": 1, "items": [{"path": "a.html", "title": "A", "kind": "page"}, {"path": "1: Intro.PDF", "title": "B", "kind": "pdf"}]}`}, entry{name: "./a.html"}, entry{name: "./1: Intro.PDF"},
 		entry{name: "./._a.html"}, entry{name: "./.git/config"}, entry{name: "./.gitignore"}, entry{name: "./Icon\r"}, entry{name: "./Thumbs.db"}), DefaultLimits)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b.Files) != 3 || b.Files[1].Path != "a.html" {
+	if len(b.Files) != 2 || b.Files[0].Path != "a.html" {
 		t.Fatalf("got %+v", b.Files)
 	}
 }

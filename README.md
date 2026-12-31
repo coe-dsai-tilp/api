@@ -254,18 +254,20 @@ are written too.
 The ZIP needs a `manifest.json` that lists the lessons. Its name and form are _(assumed)_:
 
 ```json
-{"was_in": 3, "items": [
+{"version": 1, "was_in": 3, "items": [
   {"path": "week1/intro/", "title": "Welcome", "kind": "page", "flags": {"teaser": true}},
   {"path": "week1/sampling.pdf", "title": "Sampling", "kind": "pdf",
    "starts_at": "2027-01-11T09:00:00+05:30", "was": "week1/old-name.pdf"}
 ]}
 ```
 
+- `version` is the version of this format.
 - `path` is a file, or a folder (with `/` at the end) and all that is in it. Every file must
   belong to a lesson, as learners could not open it otherwise.
 - `kind` is `page`, `pdf`, `slides`, `video`, `audio` or `notebook`.
 - `flags` can have `teaser`, `preview` and `hidden`.
-- `starts_at` and `ends_at` are optional. A `schedule.yaml` is refused for now, and dates in
+- `starts_at` and `ends_at` are optional. Dates set in the UI win over them, as commons says; that
+  comes with the publishing step. A `schedule.yaml` is refused for now, and dates in
   the files themselves are not read.
 - `was` is for a renamed lesson: its path in revision `was_in`, which must be the current one.
   The lesson then keeps its id, and learners keep their progress. Take `was` away again in the
