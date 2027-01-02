@@ -55,11 +55,30 @@ func TestFailureInTheBody(t *testing.T) {
 	if err := s.Delete(t.Context(), []string{"a"}); err == nil {
 		t.Error("Delete: no error")
 	}
-	s = stubS3(t, func(http.ResponseWriter, *http.Request) { t.Error("the store was asked") })
-	for _, key := range []string{"a\ufffe", "\uffff.html", "a\x01", "a\xff"} {
-		if err := s.Delete(t.Context(), []string{"good", key}); err == nil {
-			t.Errorf("Delete(%q): no error", key)
+	// Names that XML cannot hold go one by one, after the others, and no fault is hidden.
+	var calls []string
+	status := http.StatusNoContent
+	s = stubS3(t, func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.EscapedPath())
+		if r.Method == "POST" {
+			_, _ = io.WriteString(w, `<DeleteResult/>`)
+			return
 		}
+		w.WriteHeader(status)
+	})
+	keys := []string{"a\ufffe", "good", "\uffff.html", "a\x01", "a\xff", "tab\t"}
+	if err := s.Delete(t.Context(), keys); err != nil {
+		t.Errorf("Delete: %v", err)
+	}
+	if got, want := strings.Join(calls, ", "), "POST /b/, DELETE /b/a%EF%BF%BE, DELETE /b/%EF%BF%BF.html, DELETE /b/a%01, DELETE /b/a%FF"; got != want {
+		t.Errorf("calls: %s, want %s", got, want)
+	}
+	if keys[0] != "a\ufffe" || keys[5] != "tab\t" {
+		t.Errorf("the keys of the caller have changed: %q", keys)
+	}
+	status = http.StatusForbidden
+	if err := s.Delete(t.Context(), keys); err == nil {
+		t.Error("Delete: a refusal is not told")
 	}
 	s = stubS3(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `<DeleteResult><Error><Key>a</Key><Code>AccessDenied</Code></Error></DeleteResult>`)
@@ -82,7 +101,7 @@ func TestRealS3(t *testing.T) {
 		sum := sha256.Sum256(body)
 		return s.Put(ctx, key, int64(len(body)), hex.EncodeToString(sum[:]), Meta{ContentType: "text/html; charset=utf-8"}, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil })
 	}
-	names := []string{"plain.html", "a b.html", "c++.html", "a&b=c.pdf", "100%.txt", "%41.txt", "q?x#y.txt", "me@x,y;z'(1)!*$.txt", "हिन्दी/पाठ १.html", "x<y>\".txt", "\ufffd\U0001fffe.txt"}
+	names := []string{"plain.html", "a b.html", "c++.html", "a&b=c.pdf", "100%.txt", "%41.txt", "q?x#y.txt", "me@x,y;z'(1)!*$.txt", "हिन्दी/पाठ १.html", "x<y>\".txt", "\ufffd\U0001fffe.txt", "a\ufffe.txt", "a\uffff.txt"}
 	large := bytes.Repeat([]byte("0123456789abcdef"), chunk/16+10) // more than one part
 	for i, n := range names {
 		if err := put("t/"+n, []byte(fmt.Sprintf("body %x", i))); err != nil {

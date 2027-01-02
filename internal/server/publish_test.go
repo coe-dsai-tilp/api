@@ -643,11 +643,15 @@ func TestEditedByHand(t *testing.T) {
 	// Nothing of the Run is public then. Its own files go, also in a takedown, and no others.
 	p.want("its own are gone", p.files("public/runs/"), "")
 	other := "public/runs/11111111-2222-3333-4444-555555555555/1/" + p.tag + ".html"
-	for _, key := range []string{other, "public/runs/" + p.id + "/old/a.html"} {
+	put := func(key string) {
+		t.Helper()
 		if err := p.store.Put(t.Context(), key, 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", uploads.Meta{}, func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("")), nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
+	put(other)
+	put("public/runs/" + p.id + "/old/a.html")
+	put("public/runs/" + p.id + "/old/a\uffff.html") // a name that no course can have, and that stops nothing
 	p.expect(p.do("POST", "/runs/"+p.run+"/suspend", p.admin, "application/json", `{"reason": "test"}`), 200, "")
 	p.copies()
 	p.want("a takedown", p.files("public/runs/"), "")
@@ -678,6 +682,17 @@ func TestEditedByHand(t *testing.T) {
 		t.Errorf("taken down: %v", err)
 	}
 	p.want("taken down", p.files("public/runs/"), "")
+
+	// A folder that was put in by hand, and that is deep enough to be of one course.
+	seed := "seed/" + p.tag + "/1/"
+	edit(seed)
+	put("public/" + seed + "a.html")
+	if err := rebuild(); err != nil {
+		t.Errorf("by hand: %v", err)
+	}
+	if l, err := p.store.List(t.Context(), "public/"+seed); err != nil || len(l) != 0 {
+		t.Errorf("by hand: %v, %v", l, err)
+	}
 }
 
 // A worker was killed during the first try. The second one takes its files away.

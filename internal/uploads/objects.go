@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -210,15 +211,16 @@ func (s *S3) List(ctx context.Context, prefix string) ([]Object, error) {
 
 // Delete removes the objects. One that is not there is no error.
 func (s *S3) Delete(ctx context.Context, keys []string) error {
-	for _, k := range keys {
-		// The encoder would put another character in their place, and the store would say
-		// that all went well.
-		if !utf8.ValidString(k) || strings.ContainsFunc(k, func(r rune) bool {
-			return r < ' ' && r != '\t' && r != '\n' && r != '\r' || r == 0xfffe || r == 0xffff
-		}) {
-			return fmt.Errorf("S3: %q cannot be deleted, as XML cannot hold its name", k)
+	// The encoder would put another character into these, and the store would say that all
+	// went well. So they go one by one, after the others. Package bundle lets none in.
+	var odd []string
+	keys = slices.DeleteFunc(slices.Clone(keys), func(k string) bool {
+		if !inXML(k) {
+			odd = append(odd, k)
+			return true
 		}
-	}
+		return false
+	})
 	for len(keys) > 0 {
 		n := min(len(keys), 1000) // the most that S3 takes
 		type object struct {
@@ -265,5 +267,17 @@ func (s *S3) Delete(ctx context.Context, keys []string) error {
 		}
 		keys = keys[n:]
 	}
+	for _, k := range odd {
+		if err := again(ctx, func() error { return s.DeleteObject(ctx, k) }); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
 	return nil
+}
+
+// inXML says whether XML can hold the text.
+func inXML(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool {
+		return r < ' ' && r != '\t' && r != '\n' && r != '\r' || r == 0xfffe || r == 0xffff
+	})
 }
