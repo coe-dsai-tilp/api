@@ -7,7 +7,7 @@ HTTP API described in the `commons` repository (`docs/api.md`, `docs/data-model.
 This branch is the merged result of the former `sahil`, `ekam`, and
 `feature/a-runs-content-platform` branches (merge commits prefer the feature branch on
 conflicts). `develop` and `sahil`/`feature`/`ekam` remote branches were deleted after the
-merge; `master` is a separate history and is not included here.
+merge.
 
 **Totals:** 86 API endpoints (81 under `/api/v1` + 5 internal service endpoints), plus
 `GET /healthz`. By method: 44 GET, 33 POST, 4 PATCH, 4 PUT, 1 DELETE.
