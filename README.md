@@ -23,7 +23,7 @@ merge.
 | Auth | Bearer tokens verified against the issuer (`OIDC_*`), or unsigned `dev:<name>` tokens when `DEV_AUTH=1` (local only, refused unless `APP_ENV=development`) |
 | Access | `access_check()` in the database over the scope chain Run → Course → Org → platform; permission names (e.g. `run.write`), never role names, in handlers |
 | Audit | An `AuditEvent` is written on every write |
-| Jobs | Endpoints that start work insert a queued `job` row in their own transaction. `cmd/worker` runs `revision.build`, `run.rebuild_public` and `run.purge`. All other kinds stay queued |
+| Jobs | Endpoints that start work insert a queued `job` row in their own transaction. `cmd/worker` runs `revision.build`, `run.rebuild_public`, `run.purge` and `run.rejection_note`. All other kinds stay queued |
 | Uploads | S3/MinIO multipart store (`internal/uploads`), configured via `S3_*` variables; upload endpoints refuse calls when no store is configured |
 
 ### Access policies used in the tables
@@ -215,6 +215,7 @@ current revision.
 | `S3_CONTENT_BUCKET` | The bucket for the files of published courses, another one than for uploads | unset = jobs about files stay queued |
 | `CLAMD_ADDRESS` | The virus scanner, `tcp://host:port` or `unix:///path` | unset = uploaded courses stay queued |
 | `WORKER_DIR` | Where a course is unpacked. Needs 7 GB free for the largest one | the temporary folder |
+| `FORUM_URL`, `FORUM_CALLBACK_TOKEN` | Where the note to the authors of a rejected run goes, and the forum's token. Set both or neither. The API no longer reads them | unset = such a Job ends with a warning, and there is no note |
 
 It only needs to read from the uploads bucket, and to read, write, list and delete in the
 content bucket.
@@ -241,6 +242,11 @@ The worker moves runs to their next status when their dates come, and sets the e
 learner whose end date has passed to `removed`. Without it both keep the old status.
 It needs pgdb's `20261227010000_move_due_runs` and `20261227130000_lapsed_enrolments`. Its login only has to be a member of
 `commons_worker`, and more than one worker at a time is fine.
+
+Rejecting a run needs pgdb's `20270102150000_rejection_note_job`, so apply it before the API is
+updated. The reject call queues the Job, and the worker has the forum make one `staff_note` to the
+authors. While the forum is down it tries again for about 20 hours. Then the Job fails, and the
+admins get a Notice.
 
 ```sh
 DATABASE_URL=postgres://postgres@localhost:5432/commons_dev go run ./cmd/worker

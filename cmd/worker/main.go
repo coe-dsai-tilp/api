@@ -93,6 +93,20 @@ func run(log *slog.Logger) error {
 	})
 	// Add a kind only when its handler does the whole Job. A Job of any other kind
 	// stays queued.
+	if cfg.ForumURL == "" {
+		log.Warn("FORUM_URL is not set: the forum gets no note about a rejected run")
+	}
+	// A queue of its own, so that a slow forum holds up nothing else.
+	notes := worker.Queue{Pool: pool, Log: log, Handlers: map[string]worker.Handler{
+		jobs.RunRejectionNote: worker.RejectionNote{URL: cfg.ForumURL, Token: cfg.ForumCallbackToken}.Do,
+	}}
+	tasks.Go(func() { notes.Run(ctx) })
+	tasks.Go(func() {
+		worker.Every(ctx, log, "requeue lost jobs", cfg.Interval, time.Minute, func(ctx context.Context) error {
+			_, err := notes.RequeueLost(ctx)
+			return err
+		})
+	})
 	if cfg.PublicCopies() {
 		content := uploads.NewS3(cfg.S3Endpoint, cfg.S3Region, cfg.ContentBucket, cfg.S3AccessKey, cfg.S3SecretKey)
 		copies := publish.PublicCopy{Pool: pool, Store: content}
@@ -100,12 +114,6 @@ func run(log *slog.Logger) error {
 			jobs.RunRebuildPublic: copies.Handle, jobs.RunPurge: copies.Handle,
 		}}
 		tasks.Go(func() { queue.Run(ctx) })
-		tasks.Go(func() {
-			worker.Every(ctx, log, "requeue lost jobs", cfg.Interval, time.Minute, func(ctx context.Context) error {
-				_, err := queue.RequeueLost(ctx)
-				return err
-			})
-		})
 		if cfg.Builds() {
 			// A queue of its own, as a build can take an hour, and a takedown must not wait.
 			tasks.Go(func() { build(ctx, log, pool, cfg, content) })

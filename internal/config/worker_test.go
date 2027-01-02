@@ -8,6 +8,8 @@ import (
 func TestLoadWorker(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
 	t.Setenv("WORKER_INTERVAL", "")
+	t.Setenv("FORUM_URL", "")
+	t.Setenv("FORUM_CALLBACK_TOKEN", "")
 	if _, err := LoadWorker(); err == nil {
 		t.Fatal("no DATABASE_URL was accepted")
 	}
@@ -23,6 +25,20 @@ func TestLoadWorker(t *testing.T) {
 		}
 		if want != 0 && (err != nil || c.Interval != want) {
 			t.Errorf("WORKER_INTERVAL=%q: %v, %v, want %v", in, c.Interval, err, want)
+		}
+	}
+	t.Setenv("WORKER_INTERVAL", "")
+	for _, c := range []struct {
+		url, token string
+		ok         bool
+	}{
+		{"http://forum:8090/", "x", true}, {"http://forum:8090", "", false}, {"", "x", false},
+		{"forum:8090", "x", false}, {"/forum", "x", false},
+	} {
+		t.Setenv("FORUM_URL", c.url)
+		t.Setenv("FORUM_CALLBACK_TOKEN", c.token)
+		if got, err := LoadWorker(); (err == nil) != c.ok || c.ok && got.ForumURL != "http://forum:8090" {
+			t.Errorf("FORUM_URL=%q, token %q: %q, %v", c.url, c.token, got.ForumURL, err)
 		}
 	}
 }

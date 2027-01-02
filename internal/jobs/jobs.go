@@ -26,6 +26,8 @@ const (
 	CertificateIssue = "certificate.issue"
 	UserErasure      = "user.erasure"
 	IdentityLock     = "system.identity_lock"
+	// Core's queue_rejection_note queues it, in pgdb's 20270102150000_rejection_note_job.
+	RunRejectionNote = "run.rejection_note"
 )
 
 // New is what a caller gives to start a Job. Empty strings are null.

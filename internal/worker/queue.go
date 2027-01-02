@@ -26,7 +26,7 @@ type Job struct {
 	ID, Kind                             string
 	CreatedBy, RunID, CourseID, UploadID *string
 	Params                               json.RawMessage
-	// Attempt is 1 for the first try. The database allows three.
+	// Attempt is 1 for the first try. The database allows three, or 50 for a note to the forum.
 	Attempt int
 }
 

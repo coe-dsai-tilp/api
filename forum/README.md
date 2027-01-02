@@ -63,7 +63,7 @@ The SQL migrations live solely in `pgdb` under `src/forum/migrations/`.
 | `GET /forum/api/v1/infractions/{id}` | Bearer | Accepts UUID or `INF-...` ref. Sets `ETag` |
 | `POST /forum/api/v1/infractions/{id}/overturn` | Bearer | Requires `If-Match`. Appeal handler only (never the recorder) |
 | `POST /forum/api/v1/internal/erasures` | Callback token | Constant-time auth; calls `forum_erase_user($1::uuid)` with `forum.user_id` unset |
-| `POST /forum/api/v1/internal/notes` | Callback token | Requires UUID `Idempotency-Key`; creates a `staff_note` for rejected Runs (best-effort call from Core `POST /runs/{run}/reject` when `FORUM_URL` & `FORUM_CALLBACK_TOKEN` are set) |
+| `POST /forum/api/v1/internal/notes` | Callback token | Requires UUID `Idempotency-Key`; creates a `staff_note` for rejected Runs (called by Core's `cmd/worker` with the id of its Job as the key, when `FORUM_URL` & `FORUM_CALLBACK_TOKEN` are set there) |
 
 - `author`, `assignee`, `actor`, `run`, `subject`, `target`, `thread` and `reply` have the shape of commons `docs/forum/api.md`, beside the flat fields (`author_id`, `run_id`, ...) that came first. A user object is left out when the name is not known. `run` holds only the `id`, because the forum does not store the short code or the name.
 - All timestamps are serialized in IST (`+05:30`) via `internal/ist`.
