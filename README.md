@@ -270,7 +270,8 @@ result of the Job lists each lesson with its id, and whether it is `new`, `kept`
 should look at that after a rename _(assumed, `items` is not in commons)_.
 
 **Dates.** Those that were set in the UI win over the manifest, for the lesson as a whole, and the
-author gets a warning if the manifest has others. All other dates come from the manifest alone.
+author gets a warning if the manifest has others. All other dates come from the manifest alone. A date
+counts as set in the UI if it was changed there: one that is saved again as it was does not.
 
 **Public files.** `run.rebuild_public` and `run.purge` make the files below `public/runs/<run>/` match
 what anyone may read of the run now: nothing if it is suspended or a draft, else its teasers, and
@@ -281,12 +282,20 @@ Not done yet:
 
 - The CDN is not purged, as none is connected. Public files may be cached for 5 minutes _(assumed)_,
   so for that long a file can still be opened after a takedown.
-- A worker that is stopped during a build uses up one of its three tries. The next try removes its
-  files from the content bucket. After the last try they stay: those below `public/` until the next
-  change of access, takedown or new revision, those below `runs/` for good.
-- The folder `build-*` of a killed worker stays in `WORKER_DIR`. Empty it before a start.
-- Public links to the files of an old revision stop working soon after a new one. Learners get the
-  new address when they load the outline again.
+- A takedown whose Job fails three times, as when the store is down, leaves the public files there.
+  The Job is `failed` then, and the one who started it gets a Notice. See `docs/sop-failed-jobs.md`
+  in commons.
+- A worker that is stopped during a build uses up one of its three tries. Once it has been silent for
+  5 minutes, a `run.rebuild_public` removes the public files that it left, and the next try the private
+  ones. After the last try the private ones stay.
+- If a run is taken down and restored while a new revision is published, some of its public links can
+  be dead until the `run.rebuild_public` after it has run.
+- The folder `build-*` of a killed worker stays in `WORKER_DIR`. Remove it before the next start.
+- Links to the files of an old revision, public or protected, stop working after a new one, also if
+  only the dates are new. Learners get the new address when they load the outline again.
+- When access is opened or a run is restored, its public links are there at once, but its files only
+  after the Job has run. If that fails three times, they stay dead until the next change or upload.
+- The audit event `run.purge` that commons asks for is not written. The one for the takedown is.
 - Builds from a commit, and the accessibility check.
 - The new revision is not sent to `search`.
 
@@ -309,6 +318,7 @@ The ZIP needs a `manifest.json` that lists the lessons. Its name and form are _(
 - `starts_at` and `ends_at` are optional. A `schedule.yaml` is refused for now, and dates in
   the files themselves are not read.
 - `was` is for a renamed lesson: its path in revision `was_in`, which must be the current one.
+  If anyone saves new dates meanwhile, the build is refused, and `was_in` needs the new number.
   The lesson then keeps its id, and learners keep their progress. Take `was` away again in the
   next upload. Only the same ZIP may be sent again with it, as long as no id has moved since.
   To do the same rename once more, such as to undo a swap, first upload the course as it is in the
@@ -344,8 +354,8 @@ PCREMaxFileSize 2000M
 Measured on a laptop with ClamAV 1.5.5: about 1 GB of memory at rest. A file of 2,000 MB
 takes 4 minutes and up to 2.8 GB of memory. clamd also needs 6 GB of free space in its temporary folder for each scan
 at a time. When that is full, it may call a file clean that it could not unpack. The worker takes no
-course before it has proved that the scanner works (`scan.Clamd.Check`), which takes those 4 minutes
-at each start. This finds out when one of the first six settings is missing. clamd never says when a file was too large for the last
+course before it has proved that the scanner works (`scan.Clamd.Check`), which can take
+some minutes at each start. This finds out when one of the first six settings is missing. clamd never says when a file was too large for the last
 four. To run the check alone, with a clamd that listens on TCP:
 
 ```sh
@@ -424,7 +434,7 @@ collection expects 404 for their reads until it does.
 
 Job workers (revision builds, question-bank builds, repository creation and access sync,
 certificate issue, erasure): this API only writes the queued `job` rows. `cmd/worker` can run
-them, but the work of each kind is still to be written. Guardian messages for minors are not built: the email path is
+them, and does so for the kinds named above. Guardian messages for minors are not built: the email path is
 not designed, and a Job kind for them is proposed in
 [docs/proposals](docs/proposals/m18-guardian-notify.md). The other proposals there cover
 `user.login` and the search limits.

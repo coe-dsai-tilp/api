@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -156,10 +157,11 @@ func (b Builder) Handle(ctx context.Context, job worker.Job) (save worker.Save, 
 	// Before the revision is there, so that no link leads to a file that is missing.
 	// The access may have changed meanwhile. It can change again after this, so
 	// publish_revision() also queues run.rebuild_public.
-	if in, err = readInput(ctx, b.Pool, job); err != nil {
-		return nil, err
+	now, err := readInput(ctx, b.Pool, job)
+	if err != nil {
+		return nil, err // in still has the folder to remove
 	}
-	if err := b.publicCopy(ctx, in, course); err != nil {
+	if err := b.publicCopy(ctx, now, course); err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context, tx pgx.Tx) (any, []any, error) {
@@ -236,8 +238,16 @@ func (b Builder) publicCopy(ctx context.Context, in input, course *bundle.Bundle
 	return copyAll(ctx, b.Store, want)
 }
 
-// remove takes away the files of a try that did not work.
+// folderOfTry is runs/<run>/<job>-<attempt>/.
+var folderOfTry = regexp.MustCompile(`^runs/[0-9a-f-]{36}/[0-9a-f-]{36}-[1-9][0-9]*/$`)
+
+// remove takes away the files of a try that did not work. It touches nothing else, whatever
+// prefix it gets: an empty one would be the whole bucket.
 func (b Builder) remove(ctx context.Context, prefix string) {
+	if !folderOfTry.MatchString(prefix) {
+		b.Log.Error("not the folder of a build, so nothing is removed", "prefix", prefix)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanUp)
 	defer cancel()
 	// The public ones first.

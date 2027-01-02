@@ -161,7 +161,8 @@ func (s *S3) send(ctx context.Context, client *http.Client, method, key, query s
 		defer resp.Body.Close()
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		var err error = &StatusError{resp.StatusCode, resp.Status + ": " + strings.TrimSpace(string(msg))}
-		if resp.StatusCode == http.StatusNotFound {
+		// A bucket that is not there is a wrong setting, and no file is missing.
+		if resp.StatusCode == http.StatusNotFound && !strings.Contains(string(msg), "<Code>NoSuchBucket</Code>") {
 			err = fmt.Errorf("%w: %w", ErrNotFound, err)
 		}
 		return nil, err

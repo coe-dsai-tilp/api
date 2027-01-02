@@ -134,6 +134,7 @@ func (s *scanner) File(_ context.Context, r io.Reader) (string, error) {
 
 type publishEnv struct {
 	*env
+	builder           publish.Builder
 	builds, rebuilds  worker.Queue
 	store             *hooked
 	scanner           *scanner
@@ -161,9 +162,9 @@ func setupPublish(t *testing.T) *publishEnv {
 	e.exec(`UPDATE job SET status = 'failed', finished_at = now(), problem = '{"title": "left"}'
 		WHERE kind IN ('revision.build', 'run.rebuild_public', 'run.purge') AND status IN ('queued', 'processing')`)
 	pool, log := e.workerPool(), slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelWarn}))
-	builder := publish.Builder{Pool: pool, Log: log, Uploads: p.store, Store: p.store, Scanner: p.scanner, Limits: bundle.DefaultLimits, Dir: t.TempDir()}
+	p.builder = publish.Builder{Pool: pool, Log: log, Uploads: p.store, Store: p.store, Scanner: p.scanner, Limits: bundle.DefaultLimits, Dir: t.TempDir()}
 	copies := publish.PublicCopy{Pool: pool, Store: p.store}
-	p.builds = worker.Queue{Pool: pool, Log: log, Poll: 10 * time.Millisecond, Handlers: map[string]worker.Handler{"revision.build": builder.Handle}}
+	p.builds = worker.Queue{Pool: pool, Log: log, Poll: 10 * time.Millisecond, Handlers: map[string]worker.Handler{"revision.build": p.builder.Handle}}
 	p.rebuilds = worker.Queue{Pool: pool, Log: log, Poll: 10 * time.Millisecond, Handlers: map[string]worker.Handler{"run.rebuild_public": copies.Handle, "run.purge": copies.Handle}}
 	return p
 }
@@ -415,13 +416,20 @@ func TestRefusedCourse(t *testing.T) {
 	if s := fmt.Sprint(p.work(id, "failed 1")["problem"]); !strings.Contains(s, "no longer there") {
 		t.Errorf("gone: %s", s)
 	}
+	// It was sent before one that is published already.
+	p.work(p.upload(one("a.html"), file{"a.html", "a"}), "succeeded 1")
+	id = p.upload(one("a.html"), file{"a.html", "old"})
+	p.exec(`UPDATE job SET created_at = now() - interval '1 hour' WHERE id = $1`, id)
+	if s := fmt.Sprint(p.work(id, "failed 1")["problem"]); !strings.Contains(s, "sent later is published already") {
+		t.Errorf("older: %s", s)
+	}
 	r := p.do("POST", "/runs/"+p.run+"/revisions", p.author, "application/json", `{"kind": "forge", "source_commit": "`+strings.Repeat("a", 40)+`"}`)
 	p.expect(r, 202, "")
 	if s := fmt.Sprint(p.work(r.body["id"].(string), "failed 1")["problem"]); !strings.Contains(s, "Upload the course as a ZIP") {
 		t.Errorf("forge: %s", s)
 	}
-	p.want("revisions", p.revisions(), "0/0")
-	p.want("files", p.files("runs/")+p.files("public/runs/"), "")
+	p.want("revisions", p.revisions(), "1/1")
+	p.want("files", p.files("runs/")+p.files("public/runs/"), "a.html")
 }
 
 // A second upload: ids, dates from two places, renames, and lessons that learners used.
@@ -537,6 +545,37 @@ func TestReadPublishedCourse(t *testing.T) {
 	p.expect(r, 200, "")
 	p.want("a picture of the lesson", open(r.body["url"].(string)), "b")
 	p.expect(p.do("GET", "/runs/"+p.run+"/items/"+p.run+"-02", learner, "", ""), 403, "not-yet-available")
+}
+
+// The Job is given up while the worker is at it, so the database answers no more. Then the
+// worker removes what it wrote, and nothing else.
+func TestLostJob(t *testing.T) {
+	p := setupPublish(t)
+	p.work(p.upload(course, courseFiles...), "succeeded 1")
+	p.approve()
+	p.copies()
+	empty := func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("")), nil }
+	others := []string{"runs/other-" + p.tag + "/1/a.html", "public/runs/other-" + p.tag + "/1/a.html"}
+	for _, key := range others {
+		if err := p.store.Put(t.Context(), key, 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", uploads.Meta{}, empty); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job := p.upload(course, courseFiles...)
+	p.exec(`UPDATE job SET status = 'processing', attempts = 1, started_at = now() WHERE id = $1`, job)
+	p.scanner.meanwhile = func() {
+		p.exec(`UPDATE job SET status = 'failed', finished_at = now(), problem = '{"title": "Lost"}' WHERE id = $1`, job)
+	}
+	if _, err := p.builder.Handle(t.Context(), worker.Job{ID: job, Kind: "revision.build", RunID: &p.id, Attempt: 1}); err == nil || !strings.Contains(err.Error(), "job-not-yours") {
+		t.Fatalf("err = %v", err)
+	}
+	p.want("files", p.files("runs/"), allFiles)
+	p.want("public files", p.files("public/runs/"), "intro/a.css intro/index.html")
+	for _, key := range others {
+		if l, err := p.store.List(t.Context(), key); err != nil || len(l) != 1 {
+			t.Errorf("%s of another run is gone (%v)", key, err)
+		}
+	}
 }
 
 // A worker was killed during the first try. The second one takes its files away.

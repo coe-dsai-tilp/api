@@ -3,6 +3,7 @@ package publish
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"time"
@@ -95,6 +96,9 @@ func (p PublicCopy) match(ctx context.Context, s state, have []uploads.Object) e
 		from := catalogue.RevisionPrefix(s.run.ID, s.revision.RevNo, s.revision.S3Prefix)
 		to := catalogue.PublicPrefix(s.run.ID, s.revision.RevNo, s.revision.S3Prefix)
 		if !strings.HasPrefix(to, root) { // one that was put in by hand
+			if strings.Count(to, "/") < 4 { // public/runs/<run>/<folder>/
+				return fmt.Errorf("the revision has the folder %q, which may hold files of other runs", to)
+			}
 			more, err := p.Store.List(ctx, to)
 			if err != nil {
 				return err

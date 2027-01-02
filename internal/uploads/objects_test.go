@@ -110,6 +110,11 @@ func TestRealS3(t *testing.T) {
 	if err := s.Read(ctx, "t/none", 5, io.Discard); !errors.Is(err, ErrNotFound) {
 		t.Errorf("one that is not there: %v", err)
 	}
+	wrong := *s
+	wrong.Bucket += "-missing"
+	if err := wrong.Read(ctx, "t/none", 5, io.Discard); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("a bucket that is not there: %v", err)
+	}
 	list, err := s.List(ctx, "t/")
 	if err != nil || len(list) != len(names)+2 {
 		t.Fatalf("List: %v, %v", list, err)
