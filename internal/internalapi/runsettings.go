@@ -17,21 +17,28 @@ const maxSettingsRuns = 100
 // runSettings is what decides who may find a Run's lessons. The names are
 // those the indexer reads, and the columns of Core's run table.
 type runSettings struct {
-	RunID          string        `json:"run_id"`
-	CourseID       string        `json:"course_id"`
-	OrgID          string        `json:"org_id"`
-	Status         string        `json:"status"`
-	AccessMode     string        `json:"access_mode"`
-	AccessAudience *string       `json:"access_audience"`
-	StartsAt       ist.Time      `json:"starts_at"`
-	CurrentRev     *int          `json:"current_rev"`
-	Items          *[]lessonGate `json:"items,omitempty"`
+	RunID          string   `json:"run_id"`
+	CourseID       string   `json:"course_id"`
+	OrgID          string   `json:"org_id"`
+	Status         string   `json:"status"`
+	AccessMode     string   `json:"access_mode"`
+	AccessAudience *string  `json:"access_audience"`
+	StartsAt       ist.Time `json:"starts_at"`
+	CurrentRev     *int     `json:"current_rev"`
+	// Only with items=true. S3Prefix is the folder of the files in the content bucket.
+	CourseTitle *string       `json:"course_title,omitempty"`
+	S3Prefix    *string       `json:"s3_prefix,omitempty"`
+	Items       *[]lessonGate `json:"items,omitempty"`
 }
 
-// lessonGate is the flags and start time of one lesson. StartsAt is null when
-// the schedule has none: the lesson then starts with the Run.
+// lessonGate is one lesson: its flags and start time, and what the indexer needs to
+// find its text. StartsAt is null when the schedule has none: the lesson then starts
+// with the Run.
 type lessonGate struct {
 	ItemID   string       `json:"item_id"`
+	Title    string       `json:"title"`
+	Kind     string       `json:"kind"`
+	Path     string       `json:"path"`
 	Flags    access.Flags `json:"flags"`
 	StartsAt ist.Time     `json:"starts_at"`
 }
@@ -41,7 +48,7 @@ type lessonGate struct {
 // once. Every status is included, drafts and suspended Runs too, because
 // search must learn that a Run is suspended. Without ids it returns all Runs.
 // An id that Core does not have is left out. items=true adds the lessons of
-// the current revision, and needs ids. It returns no titles or content.
+// the current revision and where their files are, and needs ids. It returns no content.
 func (h *Handlers) RunSettings(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	q := r.URL.Query()
@@ -79,7 +86,8 @@ func (h *Handlers) RunSettings(w http.ResponseWriter, r *http.Request) error {
 	}
 	rows, err := h.Pool.Query(ctx, `
 		SELECT id::text, course_id::text, org_id::text, status, access_mode, access_audience, starts_at, current_rev,
-		       CASE WHEN $2 THEN revisions -> (current_rev - 1) END
+		       CASE WHEN $2 THEN revisions -> (current_rev - 1) END,
+		       CASE WHEN $2 THEN (SELECT c.title FROM course c WHERE c.id = run.course_id) END
 		  FROM run
 		 WHERE $1::uuid[] IS NULL OR id = ANY($1::uuid[])
 		 ORDER BY id`, ids, withItems)
@@ -93,7 +101,7 @@ func (h *Handlers) RunSettings(w http.ResponseWriter, r *http.Request) error {
 		var starts *time.Time
 		var raw []byte
 		if err := rows.Scan(&s.RunID, &s.CourseID, &s.OrgID, &s.Status, &s.AccessMode, &s.AccessAudience,
-			&starts, &s.CurrentRev, &raw); err != nil {
+			&starts, &s.CurrentRev, &raw, &s.CourseTitle); err != nil {
 			return err
 		}
 		s.StartsAt = ist.OfPtr(starts)
@@ -104,8 +112,10 @@ func (h *Handlers) RunSettings(w http.ResponseWriter, r *http.Request) error {
 				if err != nil {
 					return err
 				}
+				prefix := catalogue.RevisionPrefix(s.RunID, *s.CurrentRev, rv.S3Prefix)
+				s.S3Prefix = &prefix
 				for _, it := range rv.Items {
-					items = append(items, lessonGate{ItemID: it.ItemID, Flags: it.Flags, StartsAt: ist.OfPtr(it.StartsAt)})
+					items = append(items, lessonGate{ItemID: it.ItemID, Title: it.Title, Kind: it.Kind, Path: it.Path, Flags: it.Flags, StartsAt: ist.OfPtr(it.StartsAt)})
 				}
 			}
 			s.Items = &items

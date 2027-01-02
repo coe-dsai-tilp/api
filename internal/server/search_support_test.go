@@ -167,8 +167,9 @@ func TestSearchCredentialAndRunSettings(t *testing.T) {
 	e.exec(`UPDATE run SET meta = meta || '{"suspended_from": "enrolling"}', status = 'suspended', access_mode = 'open', access_audience = 'all' WHERE id = $1`, openID)
 	e.exec(`UPDATE run SET revisions = jsonb_build_array(jsonb_build_object('rev_no', 1,
 		'item_ids', jsonb_build_array($2::text, $3::text),
-		'manifest', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('item_id', $2::text, 'title', 'Secret title',
+		'manifest', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('item_id', $2::text, 'title', 'Loops', 'kind', 'pdf', 'path', 'week1/loops.pdf',
 			'flags', jsonb_build_object('hidden', true)))),
+		's3_prefix', 'runs/x/job-1/',
 		'schedule', jsonb_build_object($3::text, jsonb_build_object('starts_at', '2027-02-01T04:30:00Z')))) WHERE id = $1`,
 		draftID, draft+"-01", draft+"-02")
 	e.exec(`UPDATE run SET current_rev = 1 WHERE id = $1`, draftID)
@@ -193,8 +194,10 @@ func TestSearchCredentialAndRunSettings(t *testing.T) {
 		if all[id] == nil || all[id]["status"] != status || all[id]["course_id"] != courseID || all[id]["org_id"] != orgID {
 			t.Fatalf("run %s: %v, want %s", id, all[id], status)
 		}
-		if _, has := all[id]["items"]; has {
-			t.Fatal("items without items=true")
+		for _, name := range []string{"items", "s3_prefix", "course_title"} {
+			if _, has := all[id][name]; has {
+				t.Fatalf("%s without items=true", name)
+			}
 		}
 	}
 	if o := all[openID]; o["access_mode"] != "open" || o["access_audience"] != "all" || o["current_rev"] != 1.0 || o["starts_at"] == nil {
@@ -207,9 +210,17 @@ func TestSearchCredentialAndRunSettings(t *testing.T) {
 	if len(some) != 1 || some[draftID] == nil || some[draftID]["starts_at"] != nil {
 		t.Fatalf("named runs: %s", r.raw)
 	}
-	want := fmt.Sprintf(`"items":[{"item_id":"%[1]s-01","flags":{"teaser":false,"preview":false,"hidden":true},"starts_at":null},`+
-		`{"item_id":"%[1]s-02","flags":{"teaser":false,"preview":false,"hidden":false},"starts_at":"2027-02-01T10:00:00+05:30"}]`, draft)
-	if !strings.Contains(r.raw, want) || strings.Contains(r.raw, "Secret") {
+	want := fmt.Sprintf(`"items":[{"item_id":"%[1]s-01","title":"Loops","kind":"pdf","path":"week1/loops.pdf","flags":{"teaser":false,"preview":false,"hidden":true},"starts_at":null},`+
+		`{"item_id":"%[1]s-02","title":"","kind":"","path":"","flags":{"teaser":false,"preview":false,"hidden":false},"starts_at":"2027-02-01T10:00:00+05:30"}]`, draft)
+	if !strings.Contains(r.raw, want) {
 		t.Fatalf("items: %s\nwant %s", r.raw, want)
+	}
+	title := e.scalar(`SELECT title FROM course WHERE id = $1`, courseID)
+	if d := some[draftID]; d["s3_prefix"] != "runs/x/job-1/" || d["course_title"] != title {
+		t.Fatalf("files: %v", d)
+	}
+	// Where a revision names no folder, it is the one by its number.
+	if d := byID(get("?items=true&ids=" + openID))[openID]; d["s3_prefix"] != "runs/"+openID+"/1/" {
+		t.Fatalf("no folder: %v", d)
 	}
 }
