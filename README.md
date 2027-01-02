@@ -168,7 +168,7 @@ Reading is decided by the flow-3 decision table in `internal/access`
 | 82 | GET | `/internal/runs/{run}/scope` | Service token `forum` | Run scope chain (`RunScope`) |
 | 83 | POST | `/internal/notices` | Service token `forum` | Create a notice (`Notice`) |
 | 84 | GET | `/internal/gated-auth` | Service token `content` | Content-host auth subrequest (`GatedAuth`). `X-Commons-S3-Key` is escaped as the path of a URL |
-| 85 | GET | `/internal/runs/settings` | Service token `search` | Access settings of several runs, for the search indexer (`RunSettings`) |
+| 85 | GET | `/internal/runs/settings` | Service token `search` | Access settings of several runs, and with `items=true` their lessons and where the files are, for the search indexer (`RunSettings`) |
 | 86 | GET | `/internal/permission-holders` | Service token `forum` | Who holds a permission at a place, so that the forum can tell them (`PermissionHolders`) |
 
 `GET /internal/permission-holders?permission=&run=&course=&org=` returns `{"users": [ids]}`: the active
@@ -313,7 +313,6 @@ Not done yet:
   after the Job has run. If that fails three times, they stay dead until the next change or upload.
 - The audit event `run.purge` that commons asks for is not written. The one for the takedown is.
 - Builds from a commit, and the accessibility check.
-- The new revision is not sent to `search`.
 
 The ZIP needs a `manifest.json` that lists the lessons. Its name and form are _(assumed)_:
 
