@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -109,16 +110,20 @@ func (s *S3AttachmentStore) presign(method, key string, ttl time.Duration, extra
 			q.Add(k, v)
 		}
 	}
-	canonical := method + "\n" + u.EscapedPath() + "\n" + q.Encode() + "\nhost:" + u.Host + "\n\nhost\nUNSIGNED-PAYLOAD"
+	canonical := method + "\n" + u.EscapedPath() + "\n" + s3Query(q) + "\nhost:" + u.Host + "\n\nhost\nUNSIGNED-PAYLOAD"
 	toSign := "AWS4-HMAC-SHA256\n" + date + "\n" + scope + "\n" + sha256Hex([]byte(canonical))
 	kd := hmacSHA256([]byte("AWS4"+s.SecretKey), day)
 	kr := hmacSHA256(kd, s.Region)
 	ks := hmacSHA256(kr, "s3")
 	sig := hex.EncodeToString(hmacSHA256(hmacSHA256(ks, "aws4_request"), toSign))
 	q.Set("X-Amz-Signature", sig)
-	u.RawQuery = q.Encode()
+	u.RawQuery = s3Query(q)
 	return u.String(), expires, nil
 }
+
+// s3Query writes the query as S3 signs it, with %20 for a space. url.Values writes a +
+// there, and %2B for a real plus.
+func s3Query(q url.Values) string { return strings.ReplaceAll(q.Encode(), "+", "%20") }
 
 func (s *S3AttachmentStore) PresignPut(_ context.Context, key, contentType string, _ int64, _ string, ttl time.Duration) (string, time.Time, map[string]string, error) {
 	u, exp, err := s.presign(http.MethodPut, key, ttl, nil)
@@ -131,7 +136,8 @@ func (s *S3AttachmentStore) PresignPut(_ context.Context, key, contentType strin
 
 func (s *S3AttachmentStore) PresignGet(_ context.Context, key, filename, contentType string, ttl time.Duration) (string, time.Time, error) {
 	extra := url.Values{
-		"response-content-disposition": {"attachment; filename=\"" + sanitizeHeaderFilename(filename) + "\""},
+		// Encodes a name that is not ASCII, as headers cannot hold it.
+		"response-content-disposition": {mime.FormatMediaType("attachment", map[string]string{"filename": sanitizeFilename(filename)})},
 		"response-content-type":        {contentType},
 	}
 	return s.presign(http.MethodGet, key, ttl, extra)
@@ -188,7 +194,7 @@ func hmacSHA256(key []byte, s string) []byte {
 	return m.Sum(nil)
 }
 
-func sanitizeHeaderFilename(name string) string {
+func sanitizeFilename(name string) string {
 	var b strings.Builder
 	for _, r := range name {
 		if r == '"' || r == '\\' || r == '\r' || r == '\n' || r < 0x20 || r == 0x7f {
