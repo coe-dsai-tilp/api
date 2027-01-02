@@ -98,6 +98,8 @@ func TestRefused(t *testing.T) {
 		"backslash":     {good(entry{name: `x\b.html`}), `\ in it`},
 		"control":       {good(entry{name: "b\n.html"}), "control character"},
 		"dots":          {good(entry{name: "notes..v2.pdf"}), "not have .. in it"},
+		"no char":       {good(entry{name: "a\uffffb.html"}), "that is none"},
+		"no char 2":     {good(entry{name: "\ufffe.html"}), "that is none"},
 		"direction":     {good(entry{name: "a\u202egpj.html"}), "direction"},
 		"dot":           {good(entry{name: "x/./b.html"}), "a single ."},
 		"no utf-8":      {good(entry{name: "b\xff.html"}), "not UTF-8"},

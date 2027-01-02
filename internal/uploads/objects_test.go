@@ -55,6 +55,12 @@ func TestFailureInTheBody(t *testing.T) {
 	if err := s.Delete(t.Context(), []string{"a"}); err == nil {
 		t.Error("Delete: no error")
 	}
+	s = stubS3(t, func(http.ResponseWriter, *http.Request) { t.Error("the store was asked") })
+	for _, key := range []string{"a\ufffe", "\uffff.html", "a\x01", "a\xff"} {
+		if err := s.Delete(t.Context(), []string{"good", key}); err == nil {
+			t.Errorf("Delete(%q): no error", key)
+		}
+	}
 	s = stubS3(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `<DeleteResult><Error><Key>a</Key><Code>AccessDenied</Code></Error></DeleteResult>`)
 	})
@@ -76,17 +82,17 @@ func TestRealS3(t *testing.T) {
 		sum := sha256.Sum256(body)
 		return s.Put(ctx, key, int64(len(body)), hex.EncodeToString(sum[:]), Meta{ContentType: "text/html; charset=utf-8"}, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil })
 	}
-	names := []string{"plain.html", "a b.html", "c++.html", "a&b=c.pdf", "100%.txt", "%41.txt", "q?x#y.txt", "me@x,y;z'(1)!*$.txt", "हिन्दी/पाठ १.html", "x<y>\".txt"}
+	names := []string{"plain.html", "a b.html", "c++.html", "a&b=c.pdf", "100%.txt", "%41.txt", "q?x#y.txt", "me@x,y;z'(1)!*$.txt", "हिन्दी/पाठ १.html", "x<y>\".txt", "\ufffd\U0001fffe.txt"}
 	large := bytes.Repeat([]byte("0123456789abcdef"), chunk/16+10) // more than one part
 	for i, n := range names {
-		if err := put("t/"+n, []byte(fmt.Sprint("body ", i))); err != nil {
+		if err := put("t/"+n, []byte(fmt.Sprintf("body %x", i))); err != nil {
 			t.Fatalf("Put %q: %v", n, err)
 		}
 		if err := s.Copy(ctx, "t/"+n, "copy/"+n, Meta{ContentType: "text/plain", CacheControl: "max-age=1"}); err != nil {
 			t.Fatalf("Copy %q: %v", n, err)
 		}
 		var got bytes.Buffer
-		if err := s.Read(ctx, "copy/"+n, 6, &got); err != nil || got.String() != fmt.Sprint("body ", i) {
+		if err := s.Read(ctx, "copy/"+n, 6, &got); err != nil || got.String() != fmt.Sprintf("body %x", i) {
 			t.Fatalf("Read %q: %q, %v", n, got.String(), err)
 		}
 	}

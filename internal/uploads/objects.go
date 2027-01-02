@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // What the worker needs of a bucket: whole objects, and all below a prefix. Each call is
@@ -209,6 +210,15 @@ func (s *S3) List(ctx context.Context, prefix string) ([]Object, error) {
 
 // Delete removes the objects. One that is not there is no error.
 func (s *S3) Delete(ctx context.Context, keys []string) error {
+	for _, k := range keys {
+		// The encoder would put another character in their place, and the store would say
+		// that all went well.
+		if !utf8.ValidString(k) || strings.ContainsFunc(k, func(r rune) bool {
+			return r < ' ' && r != '\t' && r != '\n' && r != '\r' || r == 0xfffe || r == 0xffff
+		}) {
+			return fmt.Errorf("S3: %q cannot be deleted, as XML cannot hold its name", k)
+		}
+	}
 	for len(keys) > 0 {
 		n := min(len(keys), 1000) // the most that S3 takes
 		type object struct {
