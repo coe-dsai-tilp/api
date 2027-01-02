@@ -21,6 +21,7 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/identity"
 	"github.com/coe-dsai-tilp/api/internal/ist"
+	"github.com/coe-dsai-tilp/api/internal/uploads"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
@@ -208,7 +209,8 @@ func (h *Handlers) Notice(w http.ResponseWriter, r *http.Request) error {
 
 // ---- GET /internal/gated-auth ----
 
-// S3KeyHeader carries the object key on an allow.
+// S3KeyHeader carries the object key on an allow, escaped as the path of a URL, so that the
+// proxy can put it behind the address of the bucket as it is. A header cannot hold all names.
 const S3KeyHeader = "X-Commons-S3-Key"
 
 // UserHeader names the User, from the content host's cookie or start
@@ -268,7 +270,7 @@ func (h *Handlers) GatedAuth(w http.ResponseWriter, r *http.Request) error {
 	if pr := d.Problem(); pr != nil {
 		return pr
 	}
-	w.Header().Set(S3KeyHeader, catalogue.RevisionPrefix(ru.ID, rev, rv.S3Prefix)+p)
+	w.Header().Set(S3KeyHeader, uploads.EscapeKey(catalogue.RevisionPrefix(ru.ID, rev, rv.S3Prefix)+p))
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	return nil

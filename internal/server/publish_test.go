@@ -102,18 +102,17 @@ func (m *memory) Read(_ context.Context, key string, _ int64, w io.Writer) error
 	return err
 }
 
-// hooked calls copied after each copy.
+// hooked calls copying before each copy.
 type hooked struct {
 	bucket
-	copied func()
+	copying func()
 }
 
 func (h *hooked) Copy(ctx context.Context, from, to string, meta uploads.Meta) error {
-	err := h.bucket.Copy(ctx, from, to, meta)
-	if h.copied != nil {
-		h.copied()
+	if h.copying != nil {
+		h.copying()
 	}
-	return err
+	return h.bucket.Copy(ctx, from, to, meta)
 }
 
 // scanner finds malware in files with the word virus. meanwhile runs once in each scan of a
@@ -485,6 +484,78 @@ func TestNextVersion(t *testing.T) {
 	}
 }
 
+// A learner opens lessons that are not public, as the content host serves them: with the
+// key from the auth call, which must name a stored file.
+func TestReadPublishedCourse(t *testing.T) {
+	p := setupPublish(t)
+	files := []file{{"week/index.html", "w"}, {"week/bild ä.png", "b"}, {"पाठ 1 & c++ 100%.pdf", "%PDF"}, {"later.html", "l"}}
+	p.work(p.upload(`{"version": 1, "items": [{"path": "week/", "title": "Week", "kind": "page"}, {"path": "पाठ 1 & c++ 100%.pdf", "title": "Hindi", "kind": "pdf"},
+		 {"path": "later.html", "title": "Later", "kind": "page", "starts_at": "2099-01-11T09:00:00+05:30"}]}`, files...), "succeeded 1")
+	p.approve()
+	p.copies()
+	p.want("nothing is public", p.files("public/runs/"), "")
+	learner := p.user("learner")
+	id := p.onboard(learner)
+	p.expect(p.do("POST", "/runs/"+p.run+"/enrolments", learner, "", ""), 201, "")
+	p.want("outline", p.outline(learner), "Week:gated Hindi:gated Later:none")
+	open := func(href string) string {
+		t.Helper()
+		u, err := url.Parse(href)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := testSigner.Verify(u.Query().Get("t"), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := p.doInternal("GET", fmt.Sprintf("/internal/gated-auth?run=%s&rev=%d&path=%s", st.Run, st.RevNo, url.QueryEscape(st.Path)), contentToken, "", "", "X-Commons-User", id)
+		p.expect(r, 200, "")
+		header := r.header.Get("X-Commons-S3-Key")
+		if strings.ContainsFunc(header, func(c rune) bool { return c <= ' ' || c > '~' }) {
+			t.Errorf("the header is not plain: %q", header)
+		}
+		key, err := url.PathUnescape(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b bytes.Buffer
+		for _, f := range files {
+			if strings.HasSuffix(key, "/"+f.name) {
+				if err := p.store.Read(t.Context(), key, int64(len(f.body)), &b); err != nil {
+					t.Fatalf("%s: %v", key, err)
+				}
+			}
+		}
+		return b.String()
+	}
+	for n, want := range []string{"w", "%PDF"} {
+		r := p.do("GET", fmt.Sprintf("/runs/%[1]s/items/%[1]s-%02[2]d", p.run, n), learner, "", "", "Accept", "application/json")
+		p.expect(r, 200, "")
+		p.want("lesson", open(r.body["read"].(map[string]any)["href"].(string)), want)
+	}
+	r := p.do("GET", "/runs/"+p.run+"/items/"+p.run+"-00/files?path="+url.QueryEscape("bild ä.png"), learner, "", "", "Accept", "application/json")
+	p.expect(r, 200, "")
+	p.want("a picture of the lesson", open(r.body["url"].(string)), "b")
+	p.expect(p.do("GET", "/runs/"+p.run+"/items/"+p.run+"-02", learner, "", ""), 403, "not-yet-available")
+}
+
+// A worker was killed during the first try. The second one takes its files away.
+func TestSecondTry(t *testing.T) {
+	p := setupPublish(t)
+	job := p.upload(course, courseFiles...)
+	for _, root := range []string{"runs/", "public/runs/"} {
+		if err := p.store.Put(t.Context(), root+p.id+"/"+job+"-1/left.html", 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", uploads.Meta{}, func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("")), nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The trigger on job would set updated_at to now.
+	p.exec(`DO $$ BEGIN SET LOCAL session_replication_role = replica;
+		UPDATE job SET attempts = 1, updated_at = now() - interval '1 hour' WHERE id = '` + job + `'; END $$`)
+	p.build(job, "succeeded 2")
+	p.want("files", p.files("runs/"), allFiles)
+	p.want("public files", p.files("public/runs/"), "")
+}
+
 // What people do while a build is in work.
 func TestMeanwhile(t *testing.T) {
 	p := setupPublish(t)
@@ -503,6 +574,34 @@ func TestMeanwhile(t *testing.T) {
 	p.expect(p.do("POST", "/runs/"+p.run+"/restore", p.admin, "application/json", `{"reason": "test"}`), 200, "")
 	p.copies()
 
+	// The public copy is being made when the Run is taken down, or its access is narrowed.
+	// The Job for that is done before the build goes on and writes more files.
+	for _, c := range []struct {
+		what, want string
+		do         func()
+	}{
+		{"taken down during the copy", "", func() {
+			p.expect(p.do("POST", "/runs/"+p.run+"/suspend", p.admin, "application/json", `{"reason": "test"}`), 200, "")
+		}},
+		{"narrowed during the copy", "intro/a.css intro/index.html", func() { p.patch(`{"access_mode": "closed", "access_audience": null}`) }},
+	} {
+		var once sync.Once
+		p.store.copying = func() { once.Do(func() { p.store.copying = nil; c.do(); p.copies() }) }
+		p.build(p.upload(course, courseFiles...), "succeeded 1")
+		p.store.copying = nil
+		if c.want == "" && p.files("public/runs/") == "" {
+			t.Errorf("%s: the build wrote no file afterwards, so this tests nothing", c.what)
+		}
+		p.copies()
+		p.want(c.what, p.files("public/runs/"), c.want)
+		if c.want == "" {
+			p.expect(p.do("POST", "/runs/"+p.run+"/restore", p.admin, "application/json", `{"reason": "test"}`), 200, "")
+		} else {
+			p.patch(`{"access_mode": "open", "access_audience": "all"}`)
+		}
+		p.copies()
+	}
+
 	// Someone saves new dates at the very moment of the publishing. Both are kept.
 	p.scanner.meanwhile = func() {
 		tx, err := p.pool.Begin(t.Context())
@@ -510,8 +609,8 @@ func TestMeanwhile(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if _, err := tx.Exec(t.Context(), `UPDATE run SET current_rev = 3, revisions = revisions || jsonb_build_array(revisions -> -1 ||
-			jsonb_build_object('rev_no', 3, 'schedule', jsonb_build_object($2::text, jsonb_build_object('starts_at', '2027-05-05T09:00:00+05:30'))))
+		if _, err := tx.Exec(t.Context(), `UPDATE run SET current_rev = 5, revisions = revisions || jsonb_build_array(revisions -> -1 ||
+			jsonb_build_object('rev_no', 5, 'schedule', jsonb_build_object($2::text, jsonb_build_object('starts_at', '2027-05-05T09:00:00+05:30'))))
 			WHERE id = $1`, p.id, p.run+"-02"); err != nil {
 			t.Error(err)
 		}
@@ -528,7 +627,7 @@ func TestMeanwhile(t *testing.T) {
 		}()
 	}
 	job := p.work(p.upload(course, courseFiles...), "succeeded 1")
-	p.want("revision", fmt.Sprint(job["result"].(map[string]any)["rev_no"]), "4")
+	p.want("revision", fmt.Sprint(job["result"].(map[string]any)["rev_no"]), "6")
 	if s := p.scalar(`SELECT revisions -> -1 ->> 'schedule' FROM run WHERE id = $1`, p.id); !strings.Contains(s, "2027-05-05") {
 		t.Errorf("the new dates are lost: %s", s)
 	}
@@ -538,13 +637,13 @@ func TestMeanwhile(t *testing.T) {
 	p.copies()
 	p.expect(p.do("POST", "/runs/"+p.run+"/restore", p.admin, "application/json", `{"reason": "test"}`), 200, "")
 	var once sync.Once
-	p.store.copied = func() {
+	p.store.copying = func() {
 		once.Do(func() {
 			p.exec(`UPDATE run SET access_mode = 'closed', access_audience = NULL WHERE id = $1`, p.id)
 		})
 	}
 	p.copies()
-	p.store.copied = nil
+	p.store.copying = nil
 	p.want("narrowed", p.files("public/runs/"), "intro/a.css intro/index.html")
 
 	// A rebuild leaves the files of a build that is in work, unless the Run is down.

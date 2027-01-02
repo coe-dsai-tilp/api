@@ -167,7 +167,7 @@ Reading is decided by the flow-3 decision table in `internal/access`
 | 81 | GET | `/api/v1/users/me/permissions` | PrivacyCall | Caller's permissions (`Permissions`) |
 | 82 | GET | `/internal/runs/{run}/scope` | Service token `forum` | Run scope chain (`RunScope`) |
 | 83 | POST | `/internal/notices` | Service token `forum` | Create a notice (`Notice`) |
-| 84 | GET | `/internal/gated-auth` | Service token `content` | Content-host auth subrequest (`GatedAuth`) |
+| 84 | GET | `/internal/gated-auth` | Service token `content` | Content-host auth subrequest (`GatedAuth`). `X-Commons-S3-Key` is escaped as the path of a URL |
 | 85 | GET | `/internal/runs/settings` | Service token `search` | Access settings of several runs, for the search indexer (`RunSettings`) |
 | 86 | GET | `/internal/permission-holders` | Service token `forum` | Who holds a permission at a place, so that the forum can tell them (`PermissionHolders`) |
 
@@ -274,14 +274,19 @@ author gets a warning if the manifest has others. All other dates come from the 
 
 **Public files.** `run.rebuild_public` and `run.purge` make the files below `public/runs/<run>/` match
 what anyone may read of the run now: nothing if it is suspended or a draft, else its teasers, and
-more if it is open. They run in a queue of their own, so a takedown does not wait for a build.
+more if it is open. They run in a queue of their own, so a takedown does not wait for a build. Approving
+a run asks for a rebuild too _(assumed, commons names other causes)_, as its teasers become public then.
 
 Not done yet:
 
 - The CDN is not purged, as none is connected. Public files may be cached for 5 minutes _(assumed)_,
   so for that long a file can still be opened after a takedown.
-- Files below `runs/` are not removed when a worker is killed in the middle of a build.
-- A worker that is stopped during a build uses up one of its three tries.
+- A worker that is stopped during a build uses up one of its three tries. The next try removes its
+  files from the content bucket. After the last try they stay: those below `public/` until the next
+  change of access, takedown or new revision, those below `runs/` for good.
+- The folder `build-*` of a killed worker stays in `WORKER_DIR`. Empty it before a start.
+- Public links to the files of an old revision stop working soon after a new one. Learners get the
+  new address when they load the outline again.
 - Builds from a commit, and the accessibility check.
 - The new revision is not sent to `search`.
 
@@ -388,7 +393,7 @@ the worker, with a member of `commons_worker`.
 
 The tests that publish a course keep the files in memory. With `TEST_S3_ENDPOINT`, `TEST_S3_BUCKET`,
 `TEST_S3_ACCESS_KEY` and `TEST_S3_SECRET_KEY` they use a real store, and `internal/uploads` tests its
-calls there too. Use an empty bucket.
+calls there too. Use a bucket made for this, as some files stay in it.
 
 The integration tests skip without `TEST_DATABASE_URL`, and `go test` still
 reports success. Latest validation, 2026-12-23: `go build`, `go vet`, `gofmt`
@@ -410,10 +415,10 @@ and the documented service tokens, then run
 publishes free Docker images; SeaweedFS (`chrislusf/seaweedfs`, `weed server -s3`)
 works, with a bucket made by `s3.bucket.create -name uploads` in `weed shell`.
 
-Latest run, 2026-12-23, on pgdb `develop` Core migrations with the demo seed,
-`qa-setup.sql` and SeaweedFS: 180 requests and 323 assertions, none failed.
-No job worker exists, so question-bank versions and certificates are never
-made; the collection expects 404 for their reads until one does.
+Latest run, 2027-01-02, on Core and `rbac` migrations with the demo seed,
+`qa-setup.sql` and Versity S3 Gateway: 180 requests and 323 assertions, none failed.
+The worker makes no question-bank versions and no certificates yet; the
+collection expects 404 for their reads until it does.
 
 ## Not in this service
 

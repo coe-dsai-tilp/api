@@ -63,7 +63,7 @@ func TestFailureInTheBody(t *testing.T) {
 	}
 }
 
-// RealS3 needs a store that checks signatures, with an empty bucket:
+// RealS3 needs a store that checks signatures, with a bucket for tests:
 // TEST_S3_ENDPOINT, TEST_S3_BUCKET, TEST_S3_ACCESS_KEY, TEST_S3_SECRET_KEY.
 func TestRealS3(t *testing.T) {
 	endpoint := os.Getenv("TEST_S3_ENDPOINT")
@@ -144,7 +144,12 @@ func TestRealS3(t *testing.T) {
 	if err := s.Delete(ctx, keys); err != nil {
 		t.Fatal(err)
 	}
-	if left, err := s.List(ctx, ""); err != nil || len(left) != len(names) {
+	for _, prefix := range []string{"t/", "many/"} {
+		if left, err := s.List(ctx, prefix); err != nil || len(left) != 0 {
+			t.Errorf("left: %v, %v", left, err)
+		}
+	}
+	if left, err := s.List(ctx, "copy/"); err != nil || len(left) != len(names) {
 		t.Errorf("left: %v, %v", left, err)
 	}
 	for _, n := range names {

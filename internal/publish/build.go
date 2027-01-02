@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -93,6 +94,12 @@ func (b Builder) Handle(ctx context.Context, job worker.Job) (save worker.Save, 
 	if in.key == nil || in.sha == nil || in.size == nil {
 		// A build of a commit has none, as the forge is not there yet.
 		return nil, web.Problem(web.UploadUnusable, "There is no uploaded file to build from. Upload the course as a ZIP.")
+	}
+	// A worker that was killed left the files of its try. Nobody uses them.
+	for try := 1; try < job.Attempt; try++ {
+		if folder, ok := strings.CutSuffix(in.prefix, fmt.Sprintf("-%d/", job.Attempt)); ok {
+			b.remove(ctx, fmt.Sprintf("%s-%d/", folder, try))
+		}
 	}
 	if err := b.waitReady(ctx); err != nil {
 		return nil, err
