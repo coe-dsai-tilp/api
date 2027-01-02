@@ -987,6 +987,7 @@ func TestNoSuccessBeforeCommit(t *testing.T) {
 		"create": doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", create, nil),
 		"edit": doReq(h, "PATCH", "/forum/api/v1/threads/"+id, "dev:asha", `{"title":"New"}`,
 			map[string]string{"If-Match": made.Header().Get("ETag")}),
+		"reply": doReq(h, "POST", "/forum/api/v1/threads/"+id+"/replies", "dev:asha", `{"body":"b"}`, nil),
 	} {
 		if r.Code != 500 || r.Header().Get("ETag") != "" || r.Header().Get("Location") != "" {
 			t.Errorf("%s with a failed commit: %d %v %s", name, r.Code, r.Header(), r.Body.String())

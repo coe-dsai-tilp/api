@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/coe-dsai-tilp/api/internal/db"
 	"github.com/coe-dsai-tilp/api/internal/ist"
 )
 
@@ -653,11 +654,13 @@ func (p *PGStore) WithTx(ctx context.Context, userID string, grants []Grant, fn 
 	if err = fn(&pgTx{tx: tx}); err != nil {
 		return err
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return err
+	err = tx.Commit(ctx)
+	// The same rule as in Core: when the connection is lost during a commit, nobody can
+	// tell if the work was saved, so the Idempotency-Key has to be kept.
+	if !db.NotSaved(err) {
+		markSaved(ctx)
 	}
-	markSaved(ctx)
-	return nil
+	return err
 }
 
 func (p *PGStore) EraseUser(ctx context.Context, userID string) error {

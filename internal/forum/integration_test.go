@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -628,6 +630,163 @@ func TestForumEndToEndLive(t *testing.T) {
 	var purged string
 	if err := workerPool.QueryRow(ctx, `SELECT string_agg(payload->>'storage_key', ' ') FROM outbox WHERE kind = 'attachment.purge'`).Scan(&purged); err != nil || !strings.Contains(purged, attID) {
 		t.Fatalf("expected attachment.purge for %s, got %q, %v", attID, purged, err)
+	}
+}
+
+// lossyConn loses the answer to a commit, once the armed flag is set.
+type lossyConn struct {
+	net.Conn
+	armed *atomic.Bool
+	lose  atomic.Bool
+}
+
+func (c *lossyConn) Write(b []byte) (int, error) {
+	if c.armed.Load() && bytes.Contains(b, []byte("commit")) {
+		c.lose.Store(true)
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *lossyConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err == nil && c.lose.Load() {
+		c.armed.Store(false)
+		_ = c.Close()
+		return 0, io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+// When the connection is lost during a commit, the thread may be saved, so a retry with
+// the same key does not make a second one. When the database refuses the commit, nothing
+// is saved, and a retry runs again.
+func TestThreadWhoseCommitFails(t *testing.T) {
+	dsn := os.Getenv("FORUM_E2E_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("FORUM_E2E_DATABASE_URL is not set")
+	}
+	dir := os.Getenv("FORUM_MIGRATIONS_DIR")
+	if dir == "" {
+		dir = filepath.Join("..", "..", "..", "pgdb", "src", "forum", "migrations")
+	}
+	ctx := context.Background()
+	migs, err := forummigrate.Load(dir)
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	owner, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("owner connect: %v", err)
+	}
+	defer owner.Close(ctx)
+	if _, err := forummigrate.Up(ctx, owner, migs); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	cfg.AfterConnect = func(c context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(c, `SET ROLE forum_app`)
+		return err
+	}
+	keys, err := pgxpool.NewWithConfig(ctx, cfg) // the keys have a pool that loses nothing
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	defer keys.Close()
+	var armed atomic.Bool
+	lossy := cfg.Copy()
+	lossy.ConnConfig.TLSConfig, lossy.ConnConfig.Fallbacks = nil, nil
+	dial := lossy.ConnConfig.DialFunc
+	lossy.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &lossyConn{Conn: c, armed: &armed}, nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, lossy)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	defer pool.Close()
+
+	const (
+		user = "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b01"
+		run  = "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b02"
+	)
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var out any
+		switch r.URL.Path {
+		case "/api/v1/users/me":
+			out = map[string]any{"id": user, "display_name": "Asha", "status": "active", "onboarding": map[string]any{"finished": true}}
+		case "/api/v1/users/me/permissions":
+			items := []any{}
+			for _, p := range []string{"post.read", "post.create"} {
+				items = append(items, map[string]any{"permission": p, "scope": map[string]any{"type": "run", "id": run}})
+			}
+			out = map[string]any{"suspended": false, "items": items}
+		default:
+			out = map[string]any{"run": map[string]any{"id": run}, "course": map[string]any{"id": run}, "org": map[string]any{"id": run}}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer core.Close()
+	h := (&forum.Server{
+		Store:       forum.NewPGStore(pool, nil),
+		Pool:        pool,
+		Verifier:    auth.Multi{Dev: true},
+		Core:        forum.NewCore(core.URL, "svc", 10*time.Second),
+		Pager:       web.NewPager([]byte("01234567890123456789012345678901")),
+		Idempotency: forum.NewPGIdempotencyStore(keys),
+	}).Handler(nil)
+	create := func(title, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/forum/api/v1/threads", strings.NewReader(`{"type":"discussion","run":"`+run+`","title":"`+title+`","body":"b"}`))
+		req.Header.Set("Authorization", "Bearer dev:asha")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	threads := func(title string) (n int) {
+		t.Helper()
+		if err := owner.QueryRow(ctx, `SELECT count(*) FROM thread WHERE run_id = $1 AND title = $2`, run, title).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	const lost, refused = "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b03", "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b04"
+	armed.Store(true)
+	if r := create("Lost", lost); r.Code != 500 || armed.Load() {
+		t.Fatalf("a lost commit: %d %s", r.Code, r.Body.String())
+	}
+	if n := threads("Lost"); n != 1 {
+		t.Fatalf("threads = %d, want 1: the commit was not saved", n)
+	}
+	if r := create("Lost", lost); r.Code != 409 || !strings.Contains(r.Body.String(), "idempotency-in-progress") {
+		t.Errorf("the retry: %d %s, want idempotency-in-progress", r.Code, r.Body.String())
+	}
+	if n := threads("Lost"); n != 1 {
+		t.Errorf("threads after the retry = %d, want 1", n)
+	}
+
+	// A trigger that runs at the commit refuses it, until it is dropped.
+	if _, err := owner.Exec(ctx, `CREATE FUNCTION refuse_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+		CREATE CONSTRAINT TRIGGER refuse_test AFTER INSERT ON thread DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.title = 'Refused') EXECUTE FUNCTION refuse_test()`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = owner.Exec(ctx, `DROP FUNCTION IF EXISTS refuse_test() CASCADE`) }()
+	if r := create("Refused", refused); r.Code != 500 || threads("Refused") != 0 {
+		t.Fatalf("a refused commit: %d %s", r.Code, r.Body.String())
+	}
+	if _, err := owner.Exec(ctx, `DROP FUNCTION refuse_test() CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	if r := create("Refused", refused); r.Code != 201 || threads("Refused") != 1 {
+		t.Errorf("the retry of a refused commit: %d %s", r.Code, r.Body.String())
 	}
 }
 

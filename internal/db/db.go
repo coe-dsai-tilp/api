@@ -90,7 +90,7 @@ func Tx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error
 		return MapError(err)
 	}
 	err = tx.Commit(ctx)
-	if saved, ok := ctx.Value(savedKey{}).(*atomic.Bool); ok && !notSaved(err) {
+	if saved, ok := ctx.Value(savedKey{}).(*atomic.Bool); ok && !NotSaved(err) {
 		saved.Store(true)
 	}
 	return MapError(err)
@@ -112,9 +112,9 @@ func Saved(ctx context.Context) bool {
 	return ok && saved.Load()
 }
 
-// notSaved reports whether err, from a commit, means that nothing was saved: the
+// NotSaved reports whether err, from a commit, means that nothing was saved: the
 // database refused it, or it was never sent.
-func notSaved(err error) bool {
+func NotSaved(err error) bool {
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
 		// FATAL ends the connection, and does not say how the commit went.

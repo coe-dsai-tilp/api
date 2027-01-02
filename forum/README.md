@@ -23,7 +23,7 @@ The SQL migrations live solely in `pgdb` under `src/forum/migrations/`.
 - **Core user endpoints (`/api/v1/*`):** called with the **caller's bearer token**
   - `GET /api/v1/users/me` — resolve Core user ID, display name, status, and whether on-boarding is finished
   - `GET /api/v1/users/me/permissions?names=...` — fresh per-request grants for the 10 forum permissions (`post.read`, `post.create`, `post.moderate`, `report.handle`, `run.write`, `content.read`, `grievance.handle`, `infraction.record`, `note.create`, `note.read`)
-  - `GET /api/v1/runs/{run}` — asked when a caller names a Run that none of their grants covers. A Run that Core does not show them is `404`, like one that does not exist
+  - `GET /api/v1/runs/{run}` — asked when a caller names a Run that none of their grants covers. A Run that Core does not show them is `404`, like one that does not exist. A suspended User is not checked, as Core hides their grants, so their grievance can name such a Run
   - `POST /api/v1/users/lookup` — service-token lookup of display names only (batched ≤100 IDs)
 - **Core internal endpoints (root path, no `/api/v1` prefix):** called with `FORUM_SERVICE_TOKEN`
   - `GET /internal/runs/{run}/scope` — Run/Course/Org hierarchy
@@ -68,7 +68,7 @@ The SQL migrations live solely in `pgdb` under `src/forum/migrations/`.
 - `author`, `assignee`, `actor`, `run`, `subject`, `target`, `thread` and `reply` have the shape of commons `docs/forum/api.md`, beside the flat fields (`author_id`, `run_id`, ...) that came first. A user object is left out when the name is not known. `run` holds only the `id`, because the forum does not store the short code or the name.
 - All timestamps are serialized in IST (`+05:30`) via `internal/ist`.
 - PostgreSQL errors from `pgdb/src/forum` (`23514`, `23505`, `23503`, `22P02`, `42501`, `pgx.ErrNoRows`) are mapped to `4xx` RFC 9457 problems without exposing SQL or private-thread existence.
-- `idempotency_key` (PK `(user_id, key uuid)`) is **enabled by default** (`FORUM_DB_IDEMPOTENCY=0` opts out to in-memory). Same key/request replays stored responses (incl. 4xx); 5xx releases the key unless the DB transaction already committed; client disconnect does not cancel an in-flight keyed request.
+- `idempotency_key` (PK `(user_id, key uuid)`) is **enabled by default** (`FORUM_DB_IDEMPOTENCY=0` opts out to in-memory). Same key/request replays stored responses (incl. 4xx); 5xx releases the key, unless the DB transaction has committed or may have, because the connection was lost during the commit. A retry then gets `409 idempotency-in-progress` and nothing is saved twice; client disconnect does not cancel an in-flight keyed request.
 
 ## Database roles & migrations
 
@@ -125,7 +125,7 @@ go run ./cmd/forum-worker
 # 4. Unit tests (no DB required)
 go test -v ./internal/forum/... ./internal/forummigrate/... ./internal/forumworker/...
 
-# 5. Live PostgreSQL tests against pgdb/src/forum/migrations
+# 5. Live PostgreSQL tests against pgdb/src/forum/migrations (each time with new, empty databases)
 $env:FORUM_MIGRATIONS_DIR="../pgdb/src/forum/migrations"
 $env:FORUM_TEST_DATABASE_URL="postgres://owner:pass@localhost:5432/forum_rls_test?sslmode=disable"
 $env:FORUM_E2E_DATABASE_URL="postgres://owner:pass@localhost:5432/forum_e2e_test?sslmode=disable"
