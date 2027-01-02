@@ -1,0 +1,3 @@
+#!/usr/bin/env pwsh
+Set-Location $PSScriptRoot
+& .\node_modules\.bin\newman run postman\commons-api.postman_collection.json --reporters cli

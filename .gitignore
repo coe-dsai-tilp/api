@@ -1,7 +1,24 @@
-<<<<<<< HEAD
-bin/
+# Go build outputs
+/api.exe
+/api
+/bin/
+
+# JavaScript/Newman dependencies and generated reports
+/node_modules/
+/newman/
+/newman_test_output.txt
+
+# Local logs and secrets
+*.log
+*.env
+!.env.example
+kc_token*.txt
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Go test and build leftovers
+/dist/
 *.test
 *.out
-=======
-dist/
->>>>>>> origin/master

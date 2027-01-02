@@ -1,7 +1,7 @@
 .PHONY: run build test vet fmt check
 
 run:
-	DEV_AUTH=1 go run ./cmd/api
+	APP_ENV=development DEV_AUTH=1 go run ./cmd/api
 
 build:
 	go build -o bin/api ./cmd/api
