@@ -2,7 +2,9 @@ package config
 
 import (
 	"errors"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -24,6 +26,10 @@ type Worker struct {
 	// Without a scanner no course is published, and the builds stay queued.
 	ClamdAddress string // CLAMD_ADDRESS, tcp://host:port or unix:///path
 	Dir          string // WORKER_DIR, where a ZIP is unpacked
+
+	// Where the notes about rejected Runs go. Both or neither.
+	ForumURL           string // FORUM_URL
+	ForumCallbackToken string // FORUM_CALLBACK_TOKEN
 }
 
 // PublicCopies says whether the worker can take down and rebuild public files.
@@ -39,7 +45,9 @@ func LoadWorker() (Worker, error) {
 		S3Endpoint:  env("S3_ENDPOINT", "https://s3.ap-south-1.amazonaws.com"), S3Region: env("S3_REGION", "ap-south-1"),
 		S3AccessKey: os.Getenv("S3_ACCESS_KEY"), S3SecretKey: os.Getenv("S3_SECRET_KEY"),
 		UploadsBucket: os.Getenv("S3_UPLOADS_BUCKET"), ContentBucket: os.Getenv("S3_CONTENT_BUCKET"),
-		ClamdAddress: os.Getenv("CLAMD_ADDRESS"), Dir: env("WORKER_DIR", os.TempDir())}
+		ClamdAddress: os.Getenv("CLAMD_ADDRESS"), Dir: env("WORKER_DIR", os.TempDir()),
+		ForumURL:           strings.TrimRight(strings.TrimSpace(os.Getenv("FORUM_URL")), "/"),
+		ForumCallbackToken: strings.TrimSpace(os.Getenv("FORUM_CALLBACK_TOKEN"))}
 	if c.DatabaseURL == "" {
 		return c, errors.New("DATABASE_URL is not set")
 	}
@@ -59,6 +67,12 @@ func LoadWorker() (Worker, error) {
 			return c, errors.New("WORKER_INTERVAL must be a duration from 1s through 1h, such as 30s")
 		}
 		c.Interval = d
+	}
+	if (c.ForumURL == "") != (c.ForumCallbackToken == "") {
+		return c, errors.New("set both FORUM_URL and FORUM_CALLBACK_TOKEN, or neither")
+	}
+	if u, err := url.Parse(c.ForumURL); c.ForumURL != "" && (err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https") {
+		return c, errors.New("FORUM_URL must be an address such as http://forum:8090")
 	}
 	return c, nil
 }
