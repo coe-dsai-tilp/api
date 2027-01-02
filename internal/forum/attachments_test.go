@@ -13,15 +13,18 @@ import (
 	"time"
 )
 
-var downloadNames = []string{
-	"notes.txt", "my notes (1).txt", "a+b & c=d%20.txt", `quote".txt`, `back\slash.txt`, "line\nbreak.txt",
-	"नोट्स ११.pdf", "naïve café.txt", "日本.png", "😀.txt", "semi;colon,comma.txt", "'single'.txt",
+// The names of files, and the names that a browser should save.
+var downloadNames = map[string]string{
+	"notes.txt": "notes.txt", "my notes (1).txt": "my notes (1).txt", "a+b & c=d%20.txt": "a+b & c=d%20.txt",
+	`quote".txt`: "quote_.txt", `back\slash.txt`: "back_slash.txt", "line\nbreak.txt": "line_break.txt",
+	"नोट्स ११.pdf": "नोट्स ११.pdf", "naïve café.txt": "naïve café.txt", "日本.png": "日本.png", "😀.txt": "😀.txt",
+	"semi;colon,comma.txt": "semi;colon,comma.txt", "'single'.txt": "'single'.txt", "": "attachment",
 }
 
 // S3 signs a space as %20. url.Values writes it as +, and the store refuses the link.
 func TestPresignGetWritesSpacesAsS3Does(t *testing.T) {
 	s := NewS3AttachmentStore("https://s3.test", "r", "b", "a", "s")
-	for _, name := range downloadNames {
+	for name, want := range downloadNames {
 		link, _, err := s.PresignGet(t.Context(), "forum/1", name, "text/plain", time.Minute)
 		if err != nil {
 			t.Fatal(err)
@@ -33,22 +36,39 @@ func TestPresignGetWritesSpacesAsS3Does(t *testing.T) {
 		if strings.Contains(u.RawQuery, "+") {
 			t.Errorf("%q: a + in %s", name, u.RawQuery)
 		}
-		checkDisposition(t, name, u.Query().Get("response-content-disposition"))
+		checkDisposition(t, want, u.Query().Get("response-content-disposition"))
+	}
+}
+
+// The signature was made by another program, from the description that AWS gives.
+func TestPresignGetSignature(t *testing.T) {
+	s := NewS3AttachmentStore("https://s3.test", "us-east-1", "b", "AKID", "secret")
+	s.Now = func() time.Time { return time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC) }
+	link, _, err := s.PresignGet(t.Context(), "forum/1", "नोट्स (1).pdf", "application/pdf", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := u.Query().Get("X-Amz-Signature"); got != "4f5f0bdd926ccf77260883f2af54eb2b7ab50d3c75bd11777508a7643807cf14" {
+		t.Errorf("signature %s of %s", got, link)
 	}
 }
 
 // A browser reads the name from this header. Other than ASCII has to be encoded in it,
 // as headers cannot hold it.
-func checkDisposition(t *testing.T, name, header string) {
+func checkDisposition(t *testing.T, want, header string) {
 	t.Helper()
 	for _, r := range header {
 		if r < ' ' || r > '~' {
-			t.Errorf("%q: %q in the header %q", name, r, header)
+			t.Errorf("%q: %q in the header %q", want, r, header)
 		}
 	}
 	kind, params, err := mime.ParseMediaType(header)
-	if want := sanitizeFilename(name); err != nil || kind != "attachment" || params["filename"] != want {
-		t.Errorf("%q: %q, %v, want the name %q", name, header, err, want)
+	if err != nil || kind != "attachment" || params["filename"] != want {
+		t.Errorf("%q, %v, want the name %q", header, err, want)
 	}
 }
 
@@ -101,16 +121,16 @@ func TestRealStoreLinks(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	for _, name := range downloadNames {
-		link, _, err := s.PresignGet(t.Context(), key, name, "text/plain", time.Minute)
+	for name, want := range downloadNames { // the type is the one asked for, not the one of the upload
+		link, _, err := s.PresignGet(t.Context(), key, name, "application/pdf", time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
 		res, b := do("GET", link, nil, nil)
-		if res.StatusCode != 200 || b != string(body) || res.Header.Get("Content-Type") != "text/plain" {
+		if res.StatusCode != 200 || b != string(body) || res.Header.Get("Content-Type") != "application/pdf" {
 			t.Errorf("%q: %d %.200s", name, res.StatusCode, b)
 			continue
 		}
-		checkDisposition(t, name, res.Header.Get("Content-Disposition"))
+		checkDisposition(t, want, res.Header.Get("Content-Disposition"))
 	}
 }
