@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -628,4 +629,131 @@ func TestForumEndToEndLive(t *testing.T) {
 	if err := workerPool.QueryRow(ctx, `SELECT string_agg(payload->>'storage_key', ' ') FROM outbox WHERE kind = 'attachment.purge'`).Scan(&purged); err != nil || !strings.Contains(purged, attID) {
 		t.Fatalf("expected attachment.purge for %s, got %q, %v", attID, purged, err)
 	}
+}
+
+// TestSlowCoreLeavesTheDatabaseFree sends more calls than the pool has connections while
+// Core is slow. /healthz needs a connection too, and must not wait for Core.
+func TestSlowCoreLeavesTheDatabaseFree(t *testing.T) {
+	dsn := os.Getenv("FORUM_E2E_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("FORUM_E2E_DATABASE_URL is not set")
+	}
+	dir := os.Getenv("FORUM_MIGRATIONS_DIR")
+	if dir == "" {
+		dir = filepath.Join("..", "..", "..", "pgdb", "src", "forum", "migrations")
+	}
+	ctx := context.Background()
+	migs, err := forummigrate.Load(dir)
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	owner, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("owner connect: %v", err)
+	}
+	defer owner.Close(ctx)
+	if _, err := forummigrate.Up(ctx, owner, migs); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	cfg.MaxConns = 4
+	cfg.AfterConnect = func(c context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(c, `SET ROLE forum_app`)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	defer pool.Close()
+
+	const (
+		staff = "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a01"
+		user  = "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a02" // only Core knows the name
+		run   = "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a03"
+		delay = time.Second
+	)
+	var waiting atomic.Int32
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var out any
+		switch r.URL.Path {
+		case "/api/v1/users/me":
+			out = map[string]any{"id": staff, "display_name": "Mod", "status": "active", "onboarding": map[string]any{"finished": true}}
+		case "/api/v1/users/me/permissions":
+			items := []any{}
+			for _, p := range []string{"post.read", "note.create", "infraction.record"} {
+				items = append(items, map[string]any{"permission": p, "scope": map[string]any{"type": "platform"}})
+			}
+			out = map[string]any{"suspended": false, "items": items}
+		case "/internal/permission-holders":
+			out = map[string]any{"users": []string{staff}}
+		case "/api/v1/users/lookup":
+			out = map[string]any{"items": []any{map[string]string{"id": user, "display_name": "Ravi"}}}
+		default:
+			out = map[string]any{"run": map[string]any{"id": run}, "course": map[string]any{"id": run}, "org": map[string]any{"id": run}}
+		}
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/users/me") {
+			waiting.Add(1)
+			time.Sleep(delay)
+			waiting.Add(-1)
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer core.Close()
+	h := (&forum.Server{
+		Store:       forum.NewPGStore(pool, nil),
+		Pool:        pool,
+		Verifier:    auth.Multi{Dev: true},
+		Core:        forum.NewCore(core.URL, "svc", 10*time.Second),
+		Pager:       web.NewPager([]byte("01234567890123456789012345678901")),
+		Idempotency: forum.NewPGIdempotencyStore(pool),
+	}).Handler(nil)
+	do := func(method, path, body, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer dev:mod")
+		req.Header.Set("Idempotency-Key", key)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	calls := []struct {
+		method, path, body, answer string
+		want                       int
+	}{
+		{"GET", "threads?run=cs1", "", "", 200},
+		{"GET", "infractions?run=cs1", "", "", 200},
+		{"POST", "infractions", `{"user_id":"` + user + `","reason":"abuse","body":"Spam"}`, `"user_name":"Ravi"`, 201},
+		{"POST", "threads", `{"type":"staff_note","run":"` + run + `","title":"Note","body":"Note","audience":["` + user + `"]}`, "holds no staff permission", 201},
+	}
+	var wg sync.WaitGroup
+	for i := range 48 {
+		c := calls[i%len(calls)]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			key := fmt.Sprintf("0a0a0a0a-0a0a-4a0a-8a0a-%012d", i)
+			if r := do(c.method, "/forum/api/v1/"+c.path, c.body, key); r.Code != c.want || !strings.Contains(r.Body.String(), c.answer) {
+				t.Errorf("%s %s: %d %s", c.method, c.path, r.Code, r.Body.String())
+			}
+		}()
+	}
+	for end := time.Now().Add(5 * time.Second); waiting.Load() < 4 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	r := do("GET", "/healthz", "", "")
+	took := time.Since(start)
+	t.Logf("/healthz took %v with %d calls waiting for Core", took, waiting.Load())
+	if r.Code != 200 || took > delay/2 {
+		t.Errorf("/healthz: %d after %v", r.Code, took)
+	}
+	wg.Wait()
 }

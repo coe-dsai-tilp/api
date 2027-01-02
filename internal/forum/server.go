@@ -119,32 +119,32 @@ func (s *Server) Handler(origins []string) http.Handler {
 	mux.Handle("GET /forum/api/v1/thread-types", web.HandlerFunc(s.threadTypes))
 
 	// User routes: every call verifies the bearer token, resolves fresh caller
-	// identity/permissions from Core, and executes inside an RLS-scoped transaction.
+	// identity/permissions from Core, and uses the database in RLS-scoped transactions.
 	s.userRoute(mux, capabilitiesRoute, false, s.capabilities)
 	s.userRoute(mux, "POST /forum/api/v1/threads", true, s.createThread)
 	s.userRoute(mux, "GET /forum/api/v1/threads", false, s.listThreads)
 	s.userRoute(mux, "POST /forum/api/v1/threads/search", false, s.searchThreads)
-	s.userRoute(mux, "GET /forum/api/v1/threads/{thread}", false, s.getThread)
-	s.userRoute(mux, "PATCH /forum/api/v1/threads/{thread}", false, s.patchThread)
-	s.userRoute(mux, "POST /forum/api/v1/threads/{thread}/status", false, s.setThreadStatus)
-	s.userRoute(mux, "POST /forum/api/v1/threads/{thread}/assign", false, s.assignThread)
-	s.userRoute(mux, "PUT /forum/api/v1/threads/{thread}/participants", false, s.setParticipants)
+	s.userRoute(mux, "GET /forum/api/v1/threads/{thread}", false, s.oneThread(s.getThread))
+	s.userRoute(mux, "PATCH /forum/api/v1/threads/{thread}", false, s.oneThread(s.patchThread))
+	s.userRoute(mux, "POST /forum/api/v1/threads/{thread}/status", false, s.oneThread(s.setThreadStatus))
+	s.userRoute(mux, "POST /forum/api/v1/threads/{thread}/assign", false, s.oneThread(s.assignThread))
+	s.userRoute(mux, "PUT /forum/api/v1/threads/{thread}/participants", false, s.oneThread(s.setParticipants))
 	s.userRoute(mux, "GET /forum/api/v1/threads/{thread}/events", false, s.threadEvents)
 
 	s.userRoute(mux, "GET /forum/api/v1/threads/{thread}/replies", false, s.listReplies)
-	s.userRoute(mux, "POST /forum/api/v1/threads/{thread}/replies", true, s.createReply)
-	s.userRoute(mux, "PATCH /forum/api/v1/replies/{id}", false, s.patchReply)
-	s.userRoute(mux, "POST /forum/api/v1/replies/{id}/status", false, s.setReplyStatus)
+	s.userRoute(mux, "POST /forum/api/v1/threads/{thread}/replies", true, wholeInTx(s.createReply))
+	s.userRoute(mux, "PATCH /forum/api/v1/replies/{id}", false, s.oneReply(s.patchReply))
+	s.userRoute(mux, "POST /forum/api/v1/replies/{id}/status", false, s.oneReply(s.setReplyStatus))
 
-	s.userRoute(mux, "GET /forum/api/v1/threads/{thread}/attachments", false, s.listAttachments)
-	s.userRoute(mux, "POST /forum/api/v1/threads/{thread}/attachments", true, s.createAttachment)
-	s.userRoute(mux, "GET /forum/api/v1/attachments/{id}", false, s.getAttachment)
-	s.userRoute(mux, "GET /forum/api/v1/attachments/{id}/download", false, s.downloadAttachment)
+	s.userRoute(mux, "GET /forum/api/v1/threads/{thread}/attachments", false, wholeInTx(s.listAttachments))
+	s.userRoute(mux, "POST /forum/api/v1/threads/{thread}/attachments", true, wholeInTx(s.createAttachment))
+	s.userRoute(mux, "GET /forum/api/v1/attachments/{id}", false, wholeInTx(s.getAttachment))
+	s.userRoute(mux, "GET /forum/api/v1/attachments/{id}/download", false, wholeInTx(s.downloadAttachment))
 
 	s.userRoute(mux, "POST /forum/api/v1/infractions", true, s.createInfraction)
 	s.userRoute(mux, "GET /forum/api/v1/infractions", false, s.listInfractions)
-	s.userRoute(mux, "GET /forum/api/v1/infractions/{id}", false, s.getInfraction)
-	s.userRoute(mux, "POST /forum/api/v1/infractions/{id}/overturn", false, s.overturnInfraction)
+	s.userRoute(mux, "GET /forum/api/v1/infractions/{id}", false, s.oneInfraction(s.getInfraction))
+	s.userRoute(mux, "POST /forum/api/v1/infractions/{id}/overturn", false, s.oneInfraction(s.overturnInfraction))
 
 	// Internal Core -> forum callbacks.
 	s.internalRoute(mux, "POST /forum/api/v1/internal/erasures", s.eraseUser)
@@ -160,7 +160,32 @@ func (s *Server) Handler(origins []string) http.Handler {
 	)
 }
 
-func (s *Server) userRoute(mux *http.ServeMux, pattern string, idempotent bool, fn func(http.ResponseWriter, *http.Request, Tx) error) {
+// inTx runs fn in one transaction of the caller. Nothing in fn may call Core: the
+// transaction holds a database connection, and with a slow Core there would soon be
+// none left.
+type inTx func(fn func(Tx) error) error
+
+// userHandler answers a call of a User. It writes the answer after the transaction, so
+// nobody is told of work that was not saved.
+type userHandler func(w http.ResponseWriter, r *http.Request, db inTx) error
+
+// wholeInTx is for a handler that needs nothing from Core. Its answer is held back
+// until the commit.
+func wholeInTx(fn func(http.ResponseWriter, *http.Request, Tx) error) userHandler {
+	return func(w http.ResponseWriter, r *http.Request, db inTx) error {
+		rec := &respRecorder{header: http.Header{}}
+		if err := db(func(tx Tx) error { return fn(rec, r, tx) }); err != nil {
+			return err
+		}
+		if rec.status == 0 {
+			rec.status = http.StatusOK
+		}
+		writeSavedResponse(w, SavedResponse{Status: rec.status, Headers: rec.header, Body: rec.body.Bytes()})
+		return nil
+	}
+}
+
+func (s *Server) userRoute(mux *http.ServeMux, pattern string, idempotent bool, fn userHandler) {
 	mux.Handle(pattern, web.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
 		token, err := bearer(r)
 		if err != nil {
@@ -192,18 +217,11 @@ func (s *Server) userRoute(mux *http.ServeMux, pattern string, idempotent bool, 
 		ctx := context.WithValue(r.Context(), stateKey{}, requestState{Caller: caller, Token: token, Grants: grants})
 		r = r.WithContext(ctx)
 		run := func(rw http.ResponseWriter, req *http.Request) error {
-			// Held back until the commit, so nobody is told of work that was not saved.
-			rec := &respRecorder{header: http.Header{}}
-			if err := s.store().WithTx(req.Context(), caller.ID, grants, func(tx Tx) error {
-				return mapDBError(fn(rec, req, tx))
-			}); err != nil {
-				return err
-			}
-			if rec.status == 0 {
-				rec.status = http.StatusOK
-			}
-			writeSavedResponse(rw, SavedResponse{Status: rec.status, Headers: rec.header, Body: rec.body.Bytes()})
-			return nil
+			return fn(rw, req, func(work func(Tx) error) error {
+				return s.store().WithTx(req.Context(), caller.ID, grants, func(tx Tx) error {
+					return mapDBError(work(tx))
+				})
+			})
 		}
 		if idempotent {
 			return s.withIdempotency(caller.ID, w, r, run)
@@ -256,7 +274,7 @@ func (s *Server) threadTypes(w http.ResponseWriter, r *http.Request) error {
 	return web.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-func (s *Server) capabilities(w http.ResponseWriter, r *http.Request, _ Tx) error {
+func (s *Server) capabilities(w http.ResponseWriter, r *http.Request, _ inTx) error {
 	state := callerState(r.Context())
 	if state.Caller.Suspended {
 		w.Header().Set("Cache-Control", "private, no-store")
@@ -423,8 +441,8 @@ func narrowRunsForCaller(grants []Grant) (narrow bool, runIDs []string) {
 // findRun asks Core where the Run is that the caller named. Core gives this for every
 // Run, so a Run that Core does not show to the caller is refused here, like one that
 // does not exist. Who works on the Run or takes part in it knows of it already. A
-// suspended User is not checked, because Core hides their grants: they can only file
-// a grievance, and may do that about any Run of theirs.
+// suspended User is not checked, because Core hides their grants, so the forum cannot
+// tell which Runs are theirs. They can only file a grievance.
 func (s *Server) findRun(ctx context.Context, run string) (*RunScope, error) {
 	scope, err := s.Core.RunScope(ctx, run, web.RequestID(ctx))
 	if err != nil {

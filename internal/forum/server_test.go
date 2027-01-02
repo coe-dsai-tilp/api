@@ -32,6 +32,13 @@ type stubCore struct {
 	names      map[string]string
 	lookupErr  error
 	lookupCall int
+	called     func() // Runs at each call that a handler makes
+}
+
+func (s *stubCore) note() {
+	if s.called != nil {
+		s.called()
+	}
 }
 
 func (s *stubCore) Caller(_ context.Context, token string, _ []string) (Caller, []Grant, error) {
@@ -46,6 +53,7 @@ func (s *stubCore) Caller(_ context.Context, token string, _ []string) (Caller, 
 }
 
 func (s *stubCore) RunScope(_ context.Context, run, _ string) (RunScope, error) {
+	s.note()
 	if s.scopeErr != nil {
 		return RunScope{}, s.scopeErr
 	}
@@ -57,6 +65,7 @@ func (s *stubCore) RunScope(_ context.Context, run, _ string) (RunScope, error) 
 }
 
 func (s *stubCore) CheckRunVisible(_ context.Context, token, run string) error {
+	s.note()
 	if _, ok := s.callers[token]; !ok || s.hidden[run] {
 		return &CoreError{Status: 404, Kind: "not-found"}
 	}
@@ -64,6 +73,7 @@ func (s *stubCore) CheckRunVisible(_ context.Context, token, run string) error {
 }
 
 func (s *stubCore) LookupNames(_ context.Context, ids []string) ([]UserName, error) {
+	s.note()
 	s.lookupCall++
 	if s.lookupErr != nil {
 		return nil, s.lookupErr
@@ -1190,5 +1200,68 @@ func TestObjectsOfTheSpec(t *testing.T) {
 	var we *web.Error
 	if err := mapDBError(&pgconn.PgError{Code: "23514", Message: "thread-closed"}); !errors.As(err, &we) || we.Kind.Suffix != "thread-closed" {
 		t.Errorf("thread-closed of the database: %v", err)
+	}
+}
+
+// No handler may call Core while its transaction holds a database connection.
+func TestNoCoreCallInTransaction(t *testing.T) {
+	h, store, core, _ := newTestServer(t)
+	calls := 0
+	core.called = func() {
+		calls++
+		if !store.mu.TryLock() {
+			t.Error("a call to Core inside a transaction")
+			return
+		}
+		store.mu.Unlock()
+	}
+	// The stored names are taken away each time, so that a handler has to ask Core.
+	do := func(method, path, token, body, etag string, want int) map[string]any {
+		t.Helper()
+		store.users = map[string]string{}
+		r := doReq(h, method, "/forum/api/v1"+path, token, body, map[string]string{"If-Match": etag})
+		if r.Code != want {
+			t.Fatalf("%s %s: %d, want %d: %s", method, path, r.Code, want, r.Body.String())
+		}
+		out := decodeMap(t, r)
+		out["etag"] = r.Header().Get("ETag")
+		return out
+	}
+	tag := func(v map[string]any) string { return v["etag"].(string) }
+
+	th := do("POST", "/threads", "dev:asha", `{"type":"discussion","run":"cs101","title":"Hi","body":"Hi"}`, "", 201)
+	path := "/threads/" + th["id"].(string)
+	th = do("PATCH", path, "dev:asha", `{"title":"Hello"}`, tag(th), 200)
+	if th["author_name"] != "Asha" {
+		t.Errorf("a name that only Core has: %v", th["author_name"])
+	}
+	rep := do("POST", path+"/replies", "dev:ravi", `{"body":"Yes"}`, "", 201)
+	rep = do("PATCH", "/replies/"+rep["id"].(string), "dev:ravi", `{"body":"Yes!"}`, tag(rep), 200)
+	if rep["author_name"] != "Ravi" {
+		t.Errorf("a name that only Core has: %v", rep["author_name"])
+	}
+	do("POST", "/replies/"+rep["id"].(string)+"/status", "dev:ravi", `{"status":"hidden"}`, tag(rep), 200)
+	do("GET", path+"/replies", "dev:ravi", "", "", 200)
+	th = do("GET", path, "dev:ravi", "", "", 200)
+	do("POST", path+"/status", "dev:ravi", `{"status":"locked"}`, tag(th), 200)
+	do("GET", path+"/events", "dev:ravi", "", "", 200)
+	do("GET", "/threads?run=cs101", "dev:asha", "", "", 200)
+	do("POST", "/threads/search", "dev:asha", `{"run":"cs101"}`, "", 200)
+	do("GET", "/me/capabilities?run=cs101", "dev:asha", "", "", 200)
+
+	gr := do("POST", "/threads", "dev:asha", `{"type":"grievance","run":"cs101","title":"Help","body":"Please"}`, "", 201)
+	gr = do("POST", "/threads/"+gr["id"].(string)+"/assign", "dev:ravi", `{"assignee":"`+testUserB+`"}`, tag(gr), 200)
+	do("PUT", "/threads/"+gr["id"].(string)+"/participants", "dev:ravi", `{"users":["`+testUserA+`"]}`, tag(gr), 200)
+	do("POST", "/threads", "dev:ravi", `{"type":"staff_note","run":"cs101","title":"Note","body":"Note","audience":["`+testUserA+`"]}`, "", 201)
+
+	inf := do("POST", "/infractions", "dev:ravi", `{"user_id":"`+testUserA+`","run":"cs101","reason":"abuse","body":"Spam"}`, "", 201)
+	do("GET", "/infractions?run=cs101", "dev:ravi", "", "", 200)
+	inf = do("GET", "/infractions/"+inf["id"].(string), "dev:ravi", "", "", 200)
+	other := core.callers["dev:ravi"] // Who recorded it may not overturn it.
+	other.caller.ID = testOrgID
+	core.callers["dev:other"] = other
+	do("POST", "/infractions/"+inf["id"].(string)+"/overturn", "dev:other", "", tag(inf), 200)
+	if calls < 20 {
+		t.Errorf("only %d calls to Core, the test does not reach them", calls)
 	}
 }

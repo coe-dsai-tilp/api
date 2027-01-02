@@ -164,7 +164,7 @@ func threadViewForCaller(th ThreadRecord, state requestState) ThreadView {
 	return v
 }
 
-func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) error {
+func (s *Server) createThread(w http.ResponseWriter, r *http.Request, db inTx) error {
 	var req createThreadRequest
 	if err := readJSON(r, &req); err != nil {
 		return err
@@ -321,35 +321,44 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 		}
 	}
 
-	if err := tx.UpsertUser(r.Context(), state.Caller.ID, state.Caller.DisplayName); err != nil {
-		return err
-	}
-	out, err := tx.CreateThread(r.Context(), NewThread{
-		Type:           req.Type,
-		RunID:          runID,
-		CourseID:       courseID,
-		OrgID:          orgID,
-		SubjectType:    subjectType,
-		SubjectRef:     subjectRef,
-		Reason:         reasonPtr,
-		TargetThreadID: targetThread,
-		TargetReplyID:  targetReply,
-		InfractionID:   infractionPtr,
-		Audience:       cleanAudience,
-		AuthorID:       state.Caller.ID,
-		Title:          req.Title,
-		Body:           req.Body,
-	})
-	if err != nil {
-		return err
-	}
-	out.AuthorName = state.Caller.DisplayName
-	if out.Type == "post_report" {
-		if rp, rerr := tx.GetReportedPost(r.Context(), out.ID); rerr == nil {
-			out.ReportedPost = rp
+	var out ThreadRecord
+	var names map[string]string
+	if err := db(func(tx Tx) error {
+		if err := tx.UpsertUser(r.Context(), state.Caller.ID, state.Caller.DisplayName); err != nil {
+			return err
 		}
+		var err error
+		out, err = tx.CreateThread(r.Context(), NewThread{
+			Type:           req.Type,
+			RunID:          runID,
+			CourseID:       courseID,
+			OrgID:          orgID,
+			SubjectType:    subjectType,
+			SubjectRef:     subjectRef,
+			Reason:         reasonPtr,
+			TargetThreadID: targetThread,
+			TargetReplyID:  targetReply,
+			InfractionID:   infractionPtr,
+			Audience:       cleanAudience,
+			AuthorID:       state.Caller.ID,
+			Title:          req.Title,
+			Body:           req.Body,
+		})
+		if err != nil {
+			return err
+		}
+		if out.Type == "post_report" {
+			if rp, rerr := tx.GetReportedPost(r.Context(), out.ID); rerr == nil {
+				out.ReportedPost = rp
+			}
+		}
+		names = s.storedNames(r.Context(), tx, threadUserIDs([]ThreadRecord{out}))
+		return nil
+	}); err != nil {
+		return err
 	}
-	s.hydrateThreadNames(r.Context(), tx, &out)
+	s.askNames(r.Context(), names)
+	populateThreadNames(&out, names)
 	if out.AuthorName == "" {
 		out.AuthorName = state.Caller.DisplayName
 	}
@@ -422,13 +431,35 @@ func scopeFor(runID, courseID, orgID *string) *RunScope {
 	return scope
 }
 
-func (s *Server) getThread(w http.ResponseWriter, r *http.Request, tx Tx) error {
+// oneThread answers with the thread that fn reads or changes.
+func (s *Server) oneThread(fn func(r *http.Request, tx Tx, out *ThreadRecord) error) userHandler {
+	return func(w http.ResponseWriter, r *http.Request, db inTx) error {
+		var out ThreadRecord
+		var names map[string]string
+		if err := db(func(tx Tx) error {
+			if err := fn(r, tx, &out); err != nil {
+				return err
+			}
+			names = s.storedNames(r.Context(), tx, threadUserIDs([]ThreadRecord{out}))
+			return nil
+		}); err != nil {
+			return err
+		}
+		s.askNames(r.Context(), names)
+		populateThreadNames(&out, names)
+		w.Header().Set("ETag", web.ETag(out.ID, out.UpdatedAt))
+		w.Header().Set("Cache-Control", "private, no-store")
+		return web.WriteJSON(w, http.StatusOK, threadViewForCaller(out, callerState(r.Context())))
+	}
+}
+
+func (s *Server) getThread(r *http.Request, tx Tx, out *ThreadRecord) error {
 	ident := r.PathValue("thread")
 	if !isThreadIdent(ident) {
 		return web.Problem(web.NotFound, "No such thread.")
 	}
-	out, err := tx.GetThread(r.Context(), ident)
-	if err != nil {
+	var err error
+	if *out, err = tx.GetThread(r.Context(), ident); err != nil {
 		return err
 	}
 	state := callerState(r.Context())
@@ -440,10 +471,7 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request, tx Tx) error 
 			out.ReportedPost = rp
 		}
 	}
-	s.hydrateThreadNames(r.Context(), tx, &out)
-	w.Header().Set("ETag", web.ETag(out.ID, out.UpdatedAt))
-	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, threadViewForCaller(out, state))
+	return nil
 }
 
 func parseOptTime(raw, field string) (*time.Time, error) {
@@ -501,7 +529,7 @@ type threadQueryInput struct {
 	Sort             string
 }
 
-func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, tx Tx) error {
+func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, db inTx) error {
 	q := r.URL.Query()
 	typ := strings.TrimSpace(q.Get("type"))
 	run := strings.TrimSpace(q.Get("run"))
@@ -551,7 +579,7 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, tx Tx) erro
 	if err != nil {
 		return err
 	}
-	return s.queryThreads(w, r, tx, pg, threadQueryInput{
+	return s.queryThreads(w, r, db, pg, threadQueryInput{
 		Type: typ, Run: run, Course: course, Org: org, Statuses: statuses,
 		Author: author, Assignee: assignee, Query: query,
 		Mine: mine, AssignedToMe: assignedToMe, Overdue: overdue,
@@ -560,7 +588,7 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request, tx Tx) erro
 	})
 }
 
-func (s *Server) searchThreads(w http.ResponseWriter, r *http.Request, tx Tx) error {
+func (s *Server) searchThreads(w http.ResponseWriter, r *http.Request, db inTx) error {
 	var body struct {
 		Type           string       `json:"type"`
 		Run            string       `json:"run"`
@@ -612,7 +640,7 @@ func (s *Server) searchThreads(w http.ResponseWriter, r *http.Request, tx Tx) er
 	if err != nil {
 		return err
 	}
-	return s.queryThreads(w, r, tx, pg, threadQueryInput{
+	return s.queryThreads(w, r, db, pg, threadQueryInput{
 		Type: typ, Run: run, Course: course, Org: org, Statuses: body.Status,
 		Author: author, Assignee: assignee, Query: query,
 		Mine: body.Mine, AssignedToMe: body.AssignedToMe, Overdue: body.Overdue,
@@ -621,7 +649,7 @@ func (s *Server) searchThreads(w http.ResponseWriter, r *http.Request, tx Tx) er
 	})
 }
 
-func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg web.Page, in threadQueryInput) error {
+func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, db inTx, pg web.Page, in threadQueryInput) error {
 	state := callerState(r.Context())
 	if state.Caller.Suspended {
 		ownGrievancesOnly := in.Type == "grievance" && (in.Mine || strings.EqualFold(in.Author, "me") || strings.EqualFold(in.Author, state.Caller.ID))
@@ -712,24 +740,32 @@ func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg 
 		f.AfterTime, f.AfterID = &t, pg.After[1]
 	}
 
-	rows, err := tx.ListThreads(r.Context(), f)
-	if err != nil {
+	var page web.List[ThreadRecord]
+	var names map[string]string
+	if err := db(func(tx Tx) error {
+		rows, err := tx.ListThreads(r.Context(), f)
+		if err != nil {
+			return err
+		}
+		page = web.Finish(s.pager(), pg, rows, func(it ThreadRecord) []string {
+			switch f.Sort {
+			case "due_at":
+				if it.DueAt != nil {
+					return []string{it.DueAt.UTC().Format(time.RFC3339Nano), it.ID}
+				}
+				return []string{"", it.ID}
+			case "-created_at":
+				return []string{it.CreatedAt.UTC().Format(time.RFC3339Nano), it.ID}
+			default:
+				return []string{it.LastActivityAt.UTC().Format(time.RFC3339Nano), it.ID}
+			}
+		})
+		names = s.storedNames(r.Context(), tx, threadUserIDs(page.Items))
+		return nil
+	}); err != nil {
 		return err
 	}
-	page := web.Finish(s.pager(), pg, rows, func(it ThreadRecord) []string {
-		switch f.Sort {
-		case "due_at":
-			if it.DueAt != nil {
-				return []string{it.DueAt.UTC().Format(time.RFC3339Nano), it.ID}
-			}
-			return []string{"", it.ID}
-		case "-created_at":
-			return []string{it.CreatedAt.UTC().Format(time.RFC3339Nano), it.ID}
-		default:
-			return []string{it.LastActivityAt.UTC().Format(time.RFC3339Nano), it.ID}
-		}
-	})
-	names := s.resolveNames(r.Context(), tx, threadUserIDs(page.Items))
+	s.askNames(r.Context(), names)
 	items := make([]ThreadView, 0, len(page.Items))
 	for _, it := range page.Items {
 		populateThreadNames(&it, names)
@@ -739,7 +775,7 @@ func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg 
 	return web.WriteJSON(w, http.StatusOK, web.List[ThreadView]{Items: items, NextCursor: page.NextCursor})
 }
 
-func (s *Server) patchThread(w http.ResponseWriter, r *http.Request, tx Tx) error {
+func (s *Server) patchThread(r *http.Request, tx Tx, out *ThreadRecord) error {
 	ident := r.PathValue("thread")
 	if !isThreadIdent(ident) {
 		return web.Problem(web.NotFound, "No such thread.")
@@ -790,17 +826,11 @@ func (s *Server) patchThread(w http.ResponseWriter, r *http.Request, tx Tx) erro
 	if !locked {
 		return pgx.ErrNoRows
 	}
-	updated, err := tx.UpdateThread(r.Context(), cur.ID, patch.Title, patch.Body)
-	if err != nil {
-		return err
-	}
-	s.hydrateThreadNames(r.Context(), tx, &updated)
-	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
-	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, threadViewForCaller(updated, state))
+	*out, err = tx.UpdateThread(r.Context(), cur.ID, patch.Title, patch.Body)
+	return err
 }
 
-func (s *Server) setThreadStatus(w http.ResponseWriter, r *http.Request, tx Tx) error {
+func (s *Server) setThreadStatus(r *http.Request, tx Tx, out *ThreadRecord) error {
 	ident := r.PathValue("thread")
 	if !isThreadIdent(ident) {
 		return web.Problem(web.NotFound, "No such thread.")
@@ -868,17 +898,11 @@ func (s *Server) setThreadStatus(w http.ResponseWriter, r *http.Request, tx Tx) 
 	if !locked {
 		return pgx.ErrNoRows
 	}
-	updated, err := tx.SetThreadStatus(r.Context(), cur.ID, body.Status, body.Resolution)
-	if err != nil {
-		return err
-	}
-	s.hydrateThreadNames(r.Context(), tx, &updated)
-	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
-	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, threadViewForCaller(updated, state))
+	*out, err = tx.SetThreadStatus(r.Context(), cur.ID, body.Status, body.Resolution)
+	return err
 }
 
-func (s *Server) assignThread(w http.ResponseWriter, r *http.Request, tx Tx) error {
+func (s *Server) assignThread(r *http.Request, tx Tx, out *ThreadRecord) error {
 	ident := r.PathValue("thread")
 	if !isThreadIdent(ident) {
 		return web.Problem(web.NotFound, "No such thread.")
@@ -928,17 +952,11 @@ func (s *Server) assignThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 	if !locked {
 		return pgx.ErrNoRows
 	}
-	updated, err := tx.AssignThread(r.Context(), cur.ID, body.Assignee)
-	if err != nil {
-		return err
-	}
-	s.hydrateThreadNames(r.Context(), tx, &updated)
-	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
-	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, threadViewForCaller(updated, state))
+	*out, err = tx.AssignThread(r.Context(), cur.ID, body.Assignee)
+	return err
 }
 
-func (s *Server) setParticipants(w http.ResponseWriter, r *http.Request, tx Tx) error {
+func (s *Server) setParticipants(r *http.Request, tx Tx, out *ThreadRecord) error {
 	ident := r.PathValue("thread")
 	if !isThreadIdent(ident) {
 		return web.Problem(web.NotFound, "No such thread.")
@@ -992,14 +1010,8 @@ func (s *Server) setParticipants(w http.ResponseWriter, r *http.Request, tx Tx) 
 	if !locked {
 		return pgx.ErrNoRows
 	}
-	updated, err := tx.SetParticipants(r.Context(), cur.ID, clean)
-	if err != nil {
-		return err
-	}
-	s.hydrateThreadNames(r.Context(), tx, &updated)
-	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
-	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, threadViewForCaller(updated, state))
+	*out, err = tx.SetParticipants(r.Context(), cur.ID, clean)
+	return err
 }
 
 func eventDetailUUIDs(detail json.RawMessage) []string {
@@ -1033,7 +1045,7 @@ func eventDetailUUIDs(detail json.RawMessage) []string {
 	return ids
 }
 
-func (s *Server) threadEvents(w http.ResponseWriter, r *http.Request, tx Tx) error {
+func (s *Server) threadEvents(w http.ResponseWriter, r *http.Request, db inTx) error {
 	ident := r.PathValue("thread")
 	if !isThreadIdent(ident) {
 		return web.Problem(web.NotFound, "No such thread.")
@@ -1042,43 +1054,52 @@ func (s *Server) threadEvents(w http.ResponseWriter, r *http.Request, tx Tx) err
 	if state.Caller.Suspended {
 		return web.Problem(web.UserSuspended, "Suspended users may not read thread events.")
 	}
-	th, err := tx.GetThread(r.Context(), ident)
-	if err != nil {
-		return err
-	}
-	if !isThreadHandler(state.Grants, state.Caller.ID, th) {
-		return web.Problem(web.Forbidden, "Only a handler may read thread events.")
-	}
-	bind := "GET /forum/api/v1/threads/" + th.ID + "/events:" + state.Caller.ID
-	pg, err := s.pager().Parse(r, bind, web.HardCeiling)
-	if err != nil {
-		return err
-	}
-	f := ListFilter{Limit: pg.Limit + 1}
-	if len(pg.After) == 2 {
-		t, err := time.Parse(time.RFC3339Nano, pg.After[0])
-		if err != nil || !isUUID(pg.After[1]) {
-			return web.InvalidField("?cursor", "The cursor is not valid for this list. Start again from the first page.")
+	var page web.List[EventRecord]
+	var detailIDs [][]string
+	var names map[string]string
+	if err := db(func(tx Tx) error {
+		th, err := tx.GetThread(r.Context(), ident)
+		if err != nil {
+			return err
 		}
-		f.AfterTime, f.AfterID = &t, pg.After[1]
-	}
-	rows, err := tx.ListEvents(r.Context(), th.ID, f)
-	if err != nil {
+		if !isThreadHandler(state.Grants, state.Caller.ID, th) {
+			return web.Problem(web.Forbidden, "Only a handler may read thread events.")
+		}
+		bind := "GET /forum/api/v1/threads/" + th.ID + "/events:" + state.Caller.ID
+		pg, err := s.pager().Parse(r, bind, web.HardCeiling)
+		if err != nil {
+			return err
+		}
+		f := ListFilter{Limit: pg.Limit + 1}
+		if len(pg.After) == 2 {
+			t, err := time.Parse(time.RFC3339Nano, pg.After[0])
+			if err != nil || !isUUID(pg.After[1]) {
+				return web.InvalidField("?cursor", "The cursor is not valid for this list. Start again from the first page.")
+			}
+			f.AfterTime, f.AfterID = &t, pg.After[1]
+		}
+		rows, err := tx.ListEvents(r.Context(), th.ID, f)
+		if err != nil {
+			return err
+		}
+		page = web.Finish(s.pager(), pg, rows, func(e EventRecord) []string {
+			return []string{e.At.UTC().Format(time.RFC3339Nano), e.ID}
+		})
+		var ids []string
+		detailIDs = make([][]string, len(page.Items))
+		for i, e := range page.Items {
+			if e.ActorID != nil {
+				ids = append(ids, *e.ActorID)
+			}
+			detailIDs[i] = eventDetailUUIDs(e.Detail)
+			ids = append(ids, detailIDs[i]...)
+		}
+		names = s.storedNames(r.Context(), tx, ids)
+		return nil
+	}); err != nil {
 		return err
 	}
-	page := web.Finish(s.pager(), pg, rows, func(e EventRecord) []string {
-		return []string{e.At.UTC().Format(time.RFC3339Nano), e.ID}
-	})
-	var ids []string
-	detailIDs := make([][]string, len(page.Items))
-	for i, e := range page.Items {
-		if e.ActorID != nil {
-			ids = append(ids, *e.ActorID)
-		}
-		detailIDs[i] = eventDetailUUIDs(e.Detail)
-		ids = append(ids, detailIDs[i]...)
-	}
-	names := s.resolveNames(r.Context(), tx, ids)
+	s.askNames(r.Context(), names)
 	items := make([]EventView, 0, len(page.Items))
 	for i, e := range page.Items {
 		if e.ActorID != nil {
@@ -1173,12 +1194,9 @@ func populateThreadNames(target *ThreadRecord, names map[string]string) {
 	}
 }
 
-func (s *Server) hydrateThreadNames(ctx context.Context, tx Tx, target *ThreadRecord) {
-	names := s.resolveNames(ctx, tx, threadUserIDs([]ThreadRecord{*target}))
-	populateThreadNames(target, names)
-}
-
-func (s *Server) resolveNames(ctx context.Context, tx Tx, rawIDs []string) map[string]string {
+// storedNames reads the names that the forum has. Who it has no name for is in the
+// answer with an empty one, for askNames.
+func (s *Server) storedNames(ctx context.Context, tx Tx, rawIDs []string) map[string]string {
 	seen := map[string]bool{}
 	ids := make([]string, 0, len(rawIDs))
 	for _, id := range rawIDs {
@@ -1197,23 +1215,35 @@ func (s *Server) resolveNames(ctx context.Context, tx Tx, rawIDs []string) map[s
 		s.logger().WarnContext(ctx, "forum_user name lookup failed", "request_id", web.RequestID(ctx), "err", err)
 		names = map[string]string{}
 	}
-	missing := make([]string, 0)
 	for _, id := range ids {
 		if _, ok := names[id]; !ok {
-			missing = append(missing, id)
-		}
-	}
-	if len(missing) > 0 && s.Core != nil {
-		fetched, err := s.Core.LookupNames(ctx, missing)
-		if err != nil {
-			s.logger().WarnContext(ctx, "core name lookup failed", "request_id", web.RequestID(ctx), "err", err)
-		} else {
-			for _, u := range fetched {
-				if u.ID != "" && u.DisplayName != "" {
-					names[strings.ToLower(u.ID)] = u.DisplayName
-				}
-			}
+			names[id] = ""
 		}
 	}
 	return names
+}
+
+// askNames asks Core for the names that storedNames did not find, after the
+// transaction. Those that Core does not give either are taken out.
+func (s *Server) askNames(ctx context.Context, names map[string]string) {
+	var missing []string
+	for id, name := range names {
+		if name == "" {
+			missing = append(missing, id)
+			delete(names, id)
+		}
+	}
+	if len(missing) == 0 || s.Core == nil {
+		return
+	}
+	fetched, err := s.Core.LookupNames(ctx, missing)
+	if err != nil {
+		s.logger().WarnContext(ctx, "core name lookup failed", "request_id", web.RequestID(ctx), "err", err)
+		return
+	}
+	for _, u := range fetched {
+		if u.ID != "" && u.DisplayName != "" {
+			names[strings.ToLower(u.ID)] = u.DisplayName
+		}
+	}
 }
