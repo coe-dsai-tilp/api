@@ -159,7 +159,7 @@ func (s *Server) listInfractions(w http.ResponseWriter, r *http.Request, tx Tx) 
 	if err != nil {
 		return err
 	}
-	f := InfractionFilter{UserID: userID, RunID: run, Status: status, Limit: pg.Limit + 1}
+	f := InfractionFilter{UserID: userID, RunID: strings.ToLower(run), Status: status, Limit: pg.Limit + 1}
 	if len(pg.After) == 2 {
 		t, err := time.Parse(time.RFC3339Nano, pg.After[0])
 		if err != nil || !isUUID(pg.After[1]) {

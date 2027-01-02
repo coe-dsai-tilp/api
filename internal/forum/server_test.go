@@ -1005,3 +1005,20 @@ func TestMapDBError(t *testing.T) {
 		}
 	}
 }
+
+func TestTextThatPostgreSQLRefuses(t *testing.T) {
+	h, _, _, _ := newTestServer(t)
+	for path, want := range map[string]int{
+		"/threads?q=%00": 422, "/threads?q=%ff": 422, "/threads?status=%00": 422, "/threads?a%00=1": 422,
+		"/infractions?run=%00": 422, "/threads/%00": 404, "/threads/%ff/replies": 404, "/threads?q=%E0%A4%85": 200,
+	} {
+		if r := doReq(h, "GET", "/forum/api/v1"+path, "dev:asha", "", nil); r.Code != want {
+			t.Errorf("GET %s: %d, want %d: %s", path, r.Code, want, r.Body.String())
+		}
+	}
+	for _, body := range []string{`{"type":"grievance","title":"a\u0000","body":"b"}`, "{\"type\":\"grievance\",\"title\":\"a\xff\",\"body\":\"b\"}"} {
+		if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", body, nil); r.Code != 422 {
+			t.Errorf("POST %q: %d %s", body, r.Code, r.Body.String())
+		}
+	}
+}

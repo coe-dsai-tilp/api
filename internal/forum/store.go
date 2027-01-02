@@ -734,10 +734,13 @@ func (t *pgTx) GetReportedPost(ctx context.Context, reportID string) (*ReportedP
 }
 
 func (t *pgTx) ListThreads(ctx context.Context, f ThreadFilter) ([]ThreadRecord, error) {
-	args := []any{f.Type, f.RunID, f.Query}
+	args := []any{f.Type, f.Query}
 	where := `($1 = '' OR type = $1)
-		AND ($2 = '' OR run_id::text = $2)
-		AND ($3 = '' OR search @@ plainto_tsquery('simple', $3))`
+		AND ($2 = '' OR search @@ plainto_tsquery('simple', $2))`
+	if f.RunID != "" {
+		args = append(args, f.RunID)
+		where += fmt.Sprintf(` AND run_id = $%d::uuid`, len(args))
+	}
 	if f.CourseID != "" {
 		args = append(args, f.CourseID)
 		where += fmt.Sprintf(` AND course_id = $%d::uuid`, len(args))
@@ -980,10 +983,16 @@ func (t *pgTx) LockInfraction(ctx context.Context, id string) (InfractionRecord,
 }
 
 func (t *pgTx) ListInfractions(ctx context.Context, f InfractionFilter) ([]InfractionRecord, error) {
-	args := []any{f.UserID, f.RunID, f.Status}
-	where := `($1 = '' OR user_id::text = $1)
-		AND ($2 = '' OR run_id::text = $2)
-		AND ($3 = '' OR status = $3)`
+	args := []any{f.Status}
+	where := `($1 = '' OR status = $1)`
+	if f.UserID != "" {
+		args = append(args, f.UserID)
+		where += fmt.Sprintf(` AND user_id = $%d::uuid`, len(args))
+	}
+	if f.RunID != "" {
+		args = append(args, f.RunID)
+		where += fmt.Sprintf(` AND run_id = $%d::uuid`, len(args))
+	}
 	if f.AfterTime != nil && f.AfterID != "" {
 		args = append(args, *f.AfterTime, f.AfterID)
 		where += fmt.Sprintf(` AND (created_at, id) < ($%d, $%d::uuid)`, len(args)-1, len(args))

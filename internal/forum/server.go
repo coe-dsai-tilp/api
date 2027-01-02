@@ -153,6 +153,7 @@ func (s *Server) Handler(origins []string) http.Handler {
 		web.RequestIDMiddleware,
 		web.AccessLog(s.logger()),
 		web.SecurityHeaders(origins),
+		web.CheckURL,
 	)
 }
 

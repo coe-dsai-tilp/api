@@ -681,7 +681,7 @@ func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg 
 	narrow, visibleRuns := narrowRunsForCaller(state.Grants)
 	f := ThreadFilter{
 		Type:             in.Type,
-		RunID:            in.Run,
+		RunID:            strings.ToLower(in.Run),
 		CourseID:         strings.ToLower(in.Course),
 		OrgID:            strings.ToLower(in.Org),
 		Statuses:         in.Statuses,

@@ -185,6 +185,9 @@ func (c *Core) Caller(ctx context.Context, token string, permissions []string) (
 // RunScope fetches the Run/Course/Org hierarchy from Core's root internal route.
 func (c *Core) RunScope(ctx context.Context, run, requestID string) (RunScope, error) {
 	var scope RunScope
+	if run == "." || run == ".." { // these would change the path
+		return RunScope{}, &CoreError{Status: http.StatusNotFound, Kind: "not-found"}
+	}
 	target := c.rootURL + "/internal/runs/" + url.PathEscape(run) + "/scope"
 	if err := c.do(ctx, http.MethodGet, target, c.serviceToken, true, nil, nil, http.StatusOK, requestID, &scope); err != nil {
 		return RunScope{}, err

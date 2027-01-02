@@ -302,6 +302,38 @@ func TestForumEndToEndLive(t *testing.T) {
 		t.Fatalf("F1 expected can.reply=true on search result, got %v", searchItems[0])
 	}
 
+	// A run id in capitals is the same run. What names no run, or is no text, is refused.
+	for path, want := range map[string]int{
+		"/threads?q=PostgreSQL&run=" + runID:                  200,
+		"/threads?q=PostgreSQL&run=" + strings.ToUpper(runID): 200,
+		"/infractions?run=" + strings.ToUpper(runID):          200,
+		"/threads?run=..":     404,
+		"/infractions?run=..": 404,
+		"/threads?q=%00":      422,
+		"/threads?q=%ff":      422,
+		"/threads?status=%00": 422,
+		"/threads/%00":        404,
+	} {
+		r := do("GET", "/forum/api/v1"+path, "dev:ravi", "", nil)
+		if r.Code != want {
+			t.Errorf("GET %s: %d, want %d: %s", path, r.Code, want, r.Body.String())
+		} else if strings.Contains(path, "q=PostgreSQL") && len(jmap(r)["items"].([]any)) != 1 {
+			t.Errorf("GET %s: want the discussion, got %s", path, r.Body.String())
+		}
+	}
+	if r := do("POST", "/forum/api/v1/threads/search", "dev:ravi", `{"run":"`+strings.ToUpper(runID)+`"}`, nil); r.Code != 200 || len(jmap(r)["items"].([]any)) == 0 {
+		t.Errorf("search of a run in capitals: %d %s", r.Code, r.Body.String())
+	}
+	for path, body := range map[string]string{
+		"/threads/search":                 `{"q":"a\u0000"}`,
+		"/threads":                        `{"type":"discussion","run":"run1","title":"a\u0000","body":"b"}`,
+		"/threads/" + discID + "/replies": `{"body":"a\u0000"}`,
+	} {
+		if r := do("POST", "/forum/api/v1"+path, "dev:ravi", body, nil); r.Code != 422 {
+			t.Errorf("POST %s with a zero character: %d %s", path, r.Code, r.Body.String())
+		}
+	}
+
 	// Reply by Ravi + edit by Ravi with ETag.
 	rRep := do("POST", "/forum/api/v1/threads/"+discRef+"/replies", "dev:ravi", `{"body":"Great point"}`, nil)
 	if rRep.Code != 201 {
@@ -353,6 +385,11 @@ func TestForumEndToEndLive(t *testing.T) {
 		t.Fatalf("F2 mod2 record infraction: %d %s", rInf.Code, rInf.Body.String())
 	}
 	infID := jmap(rInf)["id"].(string)
+	for _, q := range []string{"run=" + strings.ToUpper(runID), "user=" + raviID + "&status=active"} {
+		if r := do("GET", "/forum/api/v1/infractions?"+q, "dev:mod2", "", nil); r.Code != 200 || len(jmap(r)["items"].([]any)) != 1 {
+			t.Errorf("infractions?%s: want one, got %d %s", q, r.Code, r.Body.String())
+		}
+	}
 	infETag := rInf.Header().Get("ETag")
 
 	// Ravi appeals the infraction; mod2 (recorder) cannot see the appeal; mod overturns it.
