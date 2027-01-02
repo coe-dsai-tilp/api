@@ -173,8 +173,9 @@ Reading is decided by the flow-3 decision table in `internal/access`
 
 `GET /internal/permission-holders?permission=&run=&course=&org=` returns `{"users": [ids]}`: the active
 users who hold the permission on that run, course or org, or on the platform. Each id may be left out,
-and is not looked up. Only `report.handle`, `run.write` and `grievance.handle` may be asked for. It
-needs pgdb's `20261228150000_forum_permission_holders`.
+and is not looked up. Only `report.handle`, `run.write`, `grievance.handle`, `note.create`, `note.read`,
+`post.moderate` and `infraction.record` may be asked for. It needs pgdb's
+`20261230180000_forum_staff_permission_holders`.
 
 `GET /internal/runs/settings` returns `{"checked_at", "runs": [...]}` with `run_id`, `course_id`,
 `org_id`, `status`, `access_mode`, `access_audience`, `starts_at` and `current_rev` of each run, in
