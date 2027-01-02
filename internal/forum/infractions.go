@@ -19,7 +19,7 @@ type createInfractionRequest struct {
 	Body     string `json:"body"`
 }
 
-func (s *Server) createInfraction(w http.ResponseWriter, r *http.Request, tx Tx) error {
+func (s *Server) createInfraction(w http.ResponseWriter, r *http.Request, db inTx) error {
 	var req createInfractionRequest
 	if err := readJSON(r, &req); err != nil {
 		return err
@@ -55,51 +55,62 @@ func (s *Server) createInfraction(w http.ResponseWriter, r *http.Request, tx Tx)
 		return web.InvalidField("/user_id", "You cannot record an infraction against yourself.")
 	}
 
-	var runID, courseID, orgID, reportID *string
 	var scope *RunScope
-	if req.ReportID != "" {
-		reportID = &req.ReportID
-		rpt, err := tx.GetThread(r.Context(), req.ReportID)
+	if req.Run != "" && req.ReportID == "" {
+		found, err := s.findRun(r.Context(), req.Run)
 		if err != nil {
 			return err
 		}
-		if rpt.Type != "post_report" {
-			return web.InvalidField("/report_id", "Report must be a post report.")
-		}
-		if rpt.AuthorID == state.Caller.ID {
-			return web.Problem(web.Forbidden, "The person who filed a report cannot record an infraction from it.")
-		}
-		scope = scopeFor(rpt.RunID, rpt.CourseID, rpt.OrgID)
-		runID, courseID, orgID = rpt.RunID, rpt.CourseID, rpt.OrgID
-	} else if req.Run != "" {
-		found, err := s.Core.RunScope(r.Context(), req.Run, web.RequestID(r.Context()))
-		if err != nil {
-			return coreProblem(err)
-		}
-		scope = &found
-		runID, courseID, orgID = &scope.Run.ID, &scope.Course.ID, &scope.Org.ID
+		scope = found
 	}
+	var rec InfractionRecord
+	var names map[string]string
+	if err := db(func(tx Tx) error {
+		var runID, courseID, orgID, reportID *string
+		if req.ReportID != "" {
+			reportID = &req.ReportID
+			rpt, err := tx.GetThread(r.Context(), req.ReportID)
+			if err != nil {
+				return err
+			}
+			if rpt.Type != "post_report" {
+				return web.InvalidField("/report_id", "Report must be a post report.")
+			}
+			if rpt.AuthorID == state.Caller.ID {
+				return web.Problem(web.Forbidden, "The person who filed a report cannot record an infraction from it.")
+			}
+			scope = scopeFor(rpt.RunID, rpt.CourseID, rpt.OrgID)
+			runID, courseID, orgID = rpt.RunID, rpt.CourseID, rpt.OrgID
+		} else if scope != nil {
+			runID, courseID, orgID = &scope.Run.ID, &scope.Course.ID, &scope.Org.ID
+		}
 
-	if !allowed(state.Grants, "infraction.record", scope) {
-		return web.Problem(web.Forbidden, "You may not record an infraction at this scope.")
-	}
-	if err := tx.UpsertUser(r.Context(), state.Caller.ID, state.Caller.DisplayName); err != nil {
+		if !allowed(state.Grants, "infraction.record", scope) {
+			return web.Problem(web.Forbidden, "You may not record an infraction at this scope.")
+		}
+		if err := tx.UpsertUser(r.Context(), state.Caller.ID, state.Caller.DisplayName); err != nil {
+			return err
+		}
+		var err error
+		rec, err = tx.CreateInfraction(r.Context(), NewInfraction{
+			UserID:     req.UserID,
+			RunID:      runID,
+			CourseID:   courseID,
+			OrgID:      orgID,
+			ReportID:   reportID,
+			Reason:     req.Reason,
+			Body:       req.Body,
+			RecordedBy: state.Caller.ID,
+		})
+		if err != nil {
+			return err
+		}
+		names = s.storedNames(r.Context(), tx, []string{rec.UserID, rec.RecordedBy})
+		return nil
+	}); err != nil {
 		return err
 	}
-	rec, err := tx.CreateInfraction(r.Context(), NewInfraction{
-		UserID:     req.UserID,
-		RunID:      runID,
-		CourseID:   courseID,
-		OrgID:      orgID,
-		ReportID:   reportID,
-		Reason:     req.Reason,
-		Body:       req.Body,
-		RecordedBy: state.Caller.ID,
-	})
-	if err != nil {
-		return err
-	}
-	names := s.resolveNames(r.Context(), tx, []string{rec.UserID, rec.RecordedBy})
+	s.askNames(r.Context(), names)
 	rec.UserName = names[rec.UserID]
 	rec.RecordedName = names[rec.RecordedBy]
 
@@ -109,28 +120,46 @@ func (s *Server) createInfraction(w http.ResponseWriter, r *http.Request, tx Tx)
 	return web.WriteJSON(w, http.StatusCreated, rec.view())
 }
 
-func (s *Server) getInfraction(w http.ResponseWriter, r *http.Request, tx Tx) error {
+// oneInfraction answers with the infraction that fn reads or changes.
+func (s *Server) oneInfraction(fn func(r *http.Request, tx Tx, out *InfractionRecord) error) userHandler {
+	return func(w http.ResponseWriter, r *http.Request, db inTx) error {
+		var out InfractionRecord
+		var names map[string]string
+		if err := db(func(tx Tx) error {
+			if err := fn(r, tx, &out); err != nil {
+				return err
+			}
+			names = s.storedNames(r.Context(), tx, []string{out.UserID, out.RecordedBy})
+			return nil
+		}); err != nil {
+			return err
+		}
+		s.askNames(r.Context(), names)
+		out.UserName = names[out.UserID]
+		out.RecordedName = names[out.RecordedBy]
+		w.Header().Set("ETag", web.ETag(out.ID, out.UpdatedAt))
+		w.Header().Set("Cache-Control", "private, no-store")
+		return web.WriteJSON(w, http.StatusOK, out.view())
+	}
+}
+
+func (s *Server) getInfraction(r *http.Request, tx Tx, out *InfractionRecord) error {
 	ident := r.PathValue("id")
 	if !isThreadIdent(ident) {
 		return web.Problem(web.NotFound, "No such infraction.")
 	}
-	rec, err := tx.GetInfraction(r.Context(), ident)
-	if err != nil {
+	var err error
+	if *out, err = tx.GetInfraction(r.Context(), ident); err != nil {
 		return err
 	}
 	state := callerState(r.Context())
-	if state.Caller.Suspended && rec.UserID != state.Caller.ID {
+	if state.Caller.Suspended && out.UserID != state.Caller.ID {
 		return web.Problem(web.UserSuspended, "Suspended users may only view their own infractions.")
 	}
-	names := s.resolveNames(r.Context(), tx, []string{rec.UserID, rec.RecordedBy})
-	rec.UserName = names[rec.UserID]
-	rec.RecordedName = names[rec.RecordedBy]
-	w.Header().Set("ETag", web.ETag(rec.ID, rec.UpdatedAt))
-	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, rec.view())
+	return nil
 }
 
-func (s *Server) listInfractions(w http.ResponseWriter, r *http.Request, tx Tx) error {
+func (s *Server) listInfractions(w http.ResponseWriter, r *http.Request, db inTx) error {
 	q := r.URL.Query()
 	userID := strings.ToLower(strings.TrimSpace(q.Get("user")))
 	run := strings.TrimSpace(q.Get("run"))
@@ -142,9 +171,9 @@ func (s *Server) listInfractions(w http.ResponseWriter, r *http.Request, tx Tx) 
 		return web.InvalidField("?status", "Status must be active or overturned.")
 	}
 	if run != "" && !isUUID(run) {
-		found, err := s.Core.RunScope(r.Context(), run, web.RequestID(r.Context()))
+		found, err := s.findRun(r.Context(), run)
 		if err != nil {
-			return coreProblem(err)
+			return err
 		}
 		run = found.Run.ID
 	}
@@ -159,7 +188,7 @@ func (s *Server) listInfractions(w http.ResponseWriter, r *http.Request, tx Tx) 
 	if err != nil {
 		return err
 	}
-	f := InfractionFilter{UserID: userID, RunID: run, Status: status, Limit: pg.Limit + 1}
+	f := InfractionFilter{UserID: userID, RunID: strings.ToLower(run), Status: status, Limit: pg.Limit + 1}
 	if len(pg.After) == 2 {
 		t, err := time.Parse(time.RFC3339Nano, pg.After[0])
 		if err != nil || !isUUID(pg.After[1]) {
@@ -167,18 +196,26 @@ func (s *Server) listInfractions(w http.ResponseWriter, r *http.Request, tx Tx) 
 		}
 		f.AfterTime, f.AfterID = &t, pg.After[1]
 	}
-	rows, err := tx.ListInfractions(r.Context(), f)
-	if err != nil {
+	var page web.List[InfractionRecord]
+	var names map[string]string
+	if err := db(func(tx Tx) error {
+		rows, err := tx.ListInfractions(r.Context(), f)
+		if err != nil {
+			return err
+		}
+		page = web.Finish(s.pager(), pg, rows, func(it InfractionRecord) []string {
+			return []string{it.CreatedAt.UTC().Format(time.RFC3339Nano), it.ID}
+		})
+		ids := make([]string, 0, len(page.Items)*2)
+		for _, it := range page.Items {
+			ids = append(ids, it.UserID, it.RecordedBy)
+		}
+		names = s.storedNames(r.Context(), tx, ids)
+		return nil
+	}); err != nil {
 		return err
 	}
-	page := web.Finish(s.pager(), pg, rows, func(it InfractionRecord) []string {
-		return []string{it.CreatedAt.UTC().Format(time.RFC3339Nano), it.ID}
-	})
-	ids := make([]string, 0, len(page.Items)*2)
-	for _, it := range page.Items {
-		ids = append(ids, it.UserID, it.RecordedBy)
-	}
-	names := s.resolveNames(r.Context(), tx, ids)
+	s.askNames(r.Context(), names)
 	items := make([]InfractionView, 0, len(page.Items))
 	for _, it := range page.Items {
 		it.UserName = names[it.UserID]
@@ -189,7 +226,7 @@ func (s *Server) listInfractions(w http.ResponseWriter, r *http.Request, tx Tx) 
 	return web.WriteJSON(w, http.StatusOK, web.List[InfractionView]{Items: items, NextCursor: page.NextCursor})
 }
 
-func (s *Server) overturnInfraction(w http.ResponseWriter, r *http.Request, tx Tx) error {
+func (s *Server) overturnInfraction(r *http.Request, tx Tx, out *InfractionRecord) error {
 	ident := r.PathValue("id")
 	if !isThreadIdent(ident) {
 		return web.Problem(web.NotFound, "No such infraction.")
@@ -214,14 +251,6 @@ func (s *Server) overturnInfraction(w http.ResponseWriter, r *http.Request, tx T
 	if !locked {
 		return pgx.ErrNoRows
 	}
-	updated, err := tx.OverturnInfraction(r.Context(), cur.ID)
-	if err != nil {
-		return err
-	}
-	names := s.resolveNames(r.Context(), tx, []string{updated.UserID, updated.RecordedBy})
-	updated.UserName = names[updated.UserID]
-	updated.RecordedName = names[updated.RecordedBy]
-	w.Header().Set("ETag", web.ETag(updated.ID, updated.UpdatedAt))
-	w.Header().Set("Cache-Control", "private, no-store")
-	return web.WriteJSON(w, http.StatusOK, updated.view())
+	*out, err = tx.OverturnInfraction(r.Context(), cur.ID)
+	return err
 }

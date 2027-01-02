@@ -244,6 +244,7 @@ func validAttachmentName(name string) bool {
 
 type createAttachmentRequest struct {
 	ReplyID     *string `json:"reply_id"`
+	Reply       *string `json:"reply"` // the name in docs/forum/api.md
 	Name        string  `json:"name"`
 	ContentType string  `json:"content_type"`
 	SizeBytes   int64   `json:"size_bytes"`
@@ -261,6 +262,9 @@ func (s *Server) createAttachment(w http.ResponseWriter, r *http.Request, tx Tx)
 	var req createAttachmentRequest
 	if err := readJSON(r, &req); err != nil {
 		return err
+	}
+	if req.ReplyID == nil {
+		req.ReplyID = req.Reply
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.ContentType = strings.ToLower(strings.TrimSpace(req.ContentType))

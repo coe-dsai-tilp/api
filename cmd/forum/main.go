@@ -61,6 +61,9 @@ func run(log *slog.Logger) error {
 		return errors.New("DATABASE_URL, CORE_URL, and FORUM_SERVICE_TOKEN are required")
 	}
 	env := os.Getenv("APP_ENV")
+	if env == "" {
+		env = "development"
+	}
 	dev := os.Getenv("DEV_AUTH") == "1"
 	issuer, audience, jwks := os.Getenv("OIDC_ISSUER"), os.Getenv("OIDC_AUDIENCE"), os.Getenv("OIDC_JWKS_URL")
 	oidcConfigured := issuer != "" || audience != "" || jwks != ""
@@ -70,8 +73,8 @@ func run(log *slog.Logger) error {
 	if !dev && !oidcConfigured {
 		return errors.New("configure OIDC_* or DEV_AUTH=1 for local development")
 	}
-	if dev && env == "production" {
-		return errors.New("DEV_AUTH=1 is not allowed in production")
+	if dev && env != "development" {
+		return errors.New("DEV_AUTH=1 is allowed only when APP_ENV=development")
 	}
 	addr := os.Getenv("FORUM_ADDR")
 	if addr == "" {

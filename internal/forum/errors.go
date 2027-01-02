@@ -17,6 +17,9 @@ var (
 	// attachment storage) cannot confirm a request. The forum fails closed.
 	ServiceUnavailable = web.Kind{Suffix: "service-unavailable", Status: http.StatusServiceUnavailable, Title: "Service unavailable"}
 
+	// ThreadClosed is for a reply to a thread that is not open or in progress.
+	ThreadClosed = web.Kind{Suffix: "thread-closed", Status: http.StatusConflict, Title: "The thread is closed"}
+
 	uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	refRe  = regexp.MustCompile(`^[A-Z]{2,5}-\d{4}-\d{6,}$`)
 	hex64  = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -70,7 +73,7 @@ func mapDBError(err error) error {
 		case msg == "not-editable":
 			return web.Problem(web.Forbidden, "This record can no longer be edited.")
 		case msg == "thread-closed":
-			return web.Problem(web.InvalidTransition, "This thread is closed for replies.")
+			return web.Problem(ThreadClosed, "This thread is closed for replies.")
 		case msg == "run-required":
 			return web.InvalidField("/run", "A run is required for this thread type.")
 		case msg == "user-erased":
