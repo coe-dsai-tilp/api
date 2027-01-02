@@ -99,7 +99,7 @@ func (s *Server) createReply(w http.ResponseWriter, r *http.Request, tx Tx) erro
 		return web.Problem(web.UserSuspended, "Suspended users may only reply to their own grievances.")
 	}
 	if th.Status != "open" && th.Status != "in_progress" {
-		return web.Problem(web.InvalidTransition, "This thread is closed for replies.")
+		return web.Problem(ThreadClosed, "This thread is closed for replies.")
 	}
 	if body.Internal && (th.Type == "staff_note" || !isThreadHandler(state.Grants, state.Caller.ID, th)) {
 		return web.Problem(web.Forbidden, "Only a handler may post an internal reply.")

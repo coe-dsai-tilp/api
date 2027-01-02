@@ -179,10 +179,39 @@ type ReplyCan struct {
 	Moderate bool `json:"moderate"`
 }
 
+// RunRef, Subject and Target are objects of docs/forum/api.md. The flat fields
+// beside them in a ThreadView stay for clients that read those.
+type RunRef struct {
+	ID string `json:"id"`
+}
+
+type Subject struct {
+	Type string `json:"type"`
+	Ref  string `json:"ref"`
+}
+
+type Target struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// userRef is nil when the name is not known. The id is then still in the flat field.
+func userRef(id, name string) *UserName {
+	if name == "" {
+		return nil
+	}
+	return &UserName{ID: id, DisplayName: name}
+}
+
 type ThreadView struct {
 	ID             string            `json:"id"`
 	Ref            string            `json:"ref"`
 	Type           string            `json:"type"`
+	Run            *RunRef           `json:"run"`
+	Subject        *Subject          `json:"subject"`
+	Target         *Target           `json:"target"`
+	Author         *UserName         `json:"author,omitempty"`
+	Assignee       *UserName         `json:"assignee,omitempty"`
 	RunID          *string           `json:"run_id"`
 	CourseID       *string           `json:"course_id"`
 	OrgID          *string           `json:"org_id"`
@@ -232,7 +261,30 @@ func (r ThreadRecord) view() ThreadView {
 	if r.ReportedPost != nil {
 		rp = r.ReportedPost.view()
 	}
+	var run *RunRef
+	if r.RunID != nil {
+		run = &RunRef{ID: *r.RunID}
+	}
+	var subject *Subject
+	if r.SubjectType != nil && r.SubjectRef != nil {
+		subject = &Subject{Type: *r.SubjectType, Ref: *r.SubjectRef}
+	}
+	var target *Target
+	if r.TargetReplyID != nil {
+		target = &Target{Kind: "reply", ID: *r.TargetReplyID}
+	} else if r.TargetThreadID != nil {
+		target = &Target{Kind: "thread", ID: *r.TargetThreadID}
+	}
+	var assignee *UserName
+	if r.AssigneeID != nil && r.AssigneeName != nil {
+		assignee = userRef(*r.AssigneeID, *r.AssigneeName)
+	}
 	return ThreadView{
+		Run:            run,
+		Subject:        subject,
+		Target:         target,
+		Author:         userRef(r.AuthorID, r.AuthorName),
+		Assignee:       assignee,
 		ID:             r.ID,
 		Ref:            r.Ref,
 		Type:           r.Type,
@@ -286,6 +338,8 @@ type ReplyRecord struct {
 
 type ReplyView struct {
 	ID         string    `json:"id"`
+	Thread     string    `json:"thread"`
+	Author     *UserName `json:"author,omitempty"`
 	ThreadID   string    `json:"thread_id"`
 	AuthorID   string    `json:"author_id"`
 	AuthorName string    `json:"author_name,omitempty"`
@@ -302,6 +356,8 @@ type ReplyView struct {
 func (r ReplyRecord) view() ReplyView {
 	return ReplyView{
 		ID:         r.ID,
+		Thread:     r.ThreadID,
+		Author:     userRef(r.AuthorID, r.AuthorName),
 		ThreadID:   r.ThreadID,
 		AuthorID:   r.AuthorID,
 		AuthorName: r.AuthorName,
@@ -327,6 +383,7 @@ type EventRecord struct {
 
 type EventView struct {
 	ID        string            `json:"id"`
+	Actor     *UserName         `json:"actor,omitempty"`
 	ThreadID  string            `json:"thread_id"`
 	ReplyID   *string           `json:"reply_id,omitempty"`
 	ActorID   *string           `json:"actor_id"`
@@ -342,8 +399,13 @@ func (e EventRecord) view() EventView {
 	if len(detail) == 0 {
 		detail = json.RawMessage(`{}`)
 	}
+	var actor *UserName
+	if e.ActorID != nil && e.ActorName != nil {
+		actor = userRef(*e.ActorID, *e.ActorName)
+	}
 	return EventView{
 		ID:        e.ID,
+		Actor:     actor,
 		ThreadID:  e.ThreadID,
 		ReplyID:   e.ReplyID,
 		ActorID:   e.ActorID,
@@ -370,6 +432,8 @@ type AttachmentRecord struct {
 
 type AttachmentView struct {
 	ID          string   `json:"id"`
+	Thread      string   `json:"thread"`
+	Reply       *string  `json:"reply"`
 	ThreadID    string   `json:"thread_id"`
 	ReplyID     *string  `json:"reply_id"`
 	UploadedBy  string   `json:"uploaded_by"`
@@ -386,6 +450,8 @@ type AttachmentView struct {
 func (a AttachmentRecord) view(downloadURL *string, expiresAt *time.Time) AttachmentView {
 	return AttachmentView{
 		ID:          a.ID,
+		Thread:      a.ThreadID,
+		Reply:       a.ReplyID,
 		ThreadID:    a.ThreadID,
 		ReplyID:     a.ReplyID,
 		UploadedBy:  a.UploadedBy,

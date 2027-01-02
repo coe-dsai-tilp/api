@@ -51,7 +51,7 @@ The SQL migrations live solely in `pgdb` under `src/forum/migrations/`.
 | `PUT /forum/api/v1/threads/{thread}/participants` | Bearer | Requires `If-Match`. Handler-only; refused on `discussion`/`staff_note` and `excluded_id`. UUIDs deduplicated, max 10 |
 | `GET /forum/api/v1/threads/{thread}/events` | Bearer | Handler-only, signed cursor pagination (includes `reply_id` for `reply_status` events and `names` map for UUIDs in `detail`) |
 | `GET /forum/api/v1/threads/{thread}/replies` | Bearer | Signed cursor pagination; internal replies hidden from non-handlers; removed reply `body` blanked for non-handlers; includes per-reply `etag` and `can` |
-| `POST /forum/api/v1/threads/{thread}/replies` | Bearer | Supports `Idempotency-Key`. Internal replies disallowed on `staff_note`. Sets `Location` and `ETag` |
+| `POST /forum/api/v1/threads/{thread}/replies` | Bearer | Supports `Idempotency-Key`. Internal replies disallowed on `staff_note`. `409 thread-closed` when the thread is not open or in progress. Sets `Location` and `ETag` |
 | `PATCH /forum/api/v1/replies/{id}` | Bearer | Requires `If-Match`. Author-only (respects `edit_minutes`) |
 | `POST /forum/api/v1/replies/{id}/status` | Bearer | Requires `If-Match`. Handler-only (disallowed on `staff_note`); `removed` is terminal |
 | `GET /forum/api/v1/threads/{thread}/attachments` | Bearer | Metadata only (no download URLs for pending/blocked files) |
@@ -65,6 +65,7 @@ The SQL migrations live solely in `pgdb` under `src/forum/migrations/`.
 | `POST /forum/api/v1/internal/erasures` | Callback token | Constant-time auth; calls `forum_erase_user($1::uuid)` with `forum.user_id` unset |
 | `POST /forum/api/v1/internal/notes` | Callback token | Requires UUID `Idempotency-Key`; creates a `staff_note` for rejected Runs (best-effort call from Core `POST /runs/{run}/reject` when `FORUM_URL` & `FORUM_CALLBACK_TOKEN` are set) |
 
+- `author`, `assignee`, `actor`, `run`, `subject`, `target`, `thread` and `reply` have the shape of commons `docs/forum/api.md`, beside the flat fields (`author_id`, `run_id`, ...) that came first. A user object is left out when the name is not known. `run` holds only the `id`, because the forum does not store the short code or the name.
 - All timestamps are serialized in IST (`+05:30`) via `internal/ist`.
 - PostgreSQL errors from `pgdb/src/forum` (`23514`, `23505`, `23503`, `22P02`, `42501`, `pgx.ErrNoRows`) are mapped to `4xx` RFC 9457 problems without exposing SQL or private-thread existence.
 - `idempotency_key` (PK `(user_id, key uuid)`) is **enabled by default** (`FORUM_DB_IDEMPOTENCY=0` opts out to in-memory). Same key/request replays stored responses (incl. 4xx); 5xx releases the key unless the DB transaction already committed; client disconnect does not cancel an in-flight keyed request.

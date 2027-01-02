@@ -1143,3 +1143,52 @@ func TestRunThatIsNotPublished(t *testing.T) {
 		}
 	}
 }
+
+// The objects of docs/forum/api.md are there beside the flat fields.
+func TestObjectsOfTheSpec(t *testing.T) {
+	h, store, core, _ := newTestServer(t)
+	asJSON := func(v any) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+	r := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"content_report","run":"cs101","title":"Typo","body":"Here","subject":{"type":"item","ref":"a3f-0b2-07"}}`, nil)
+	th := decodeMap(t, r)
+	for field, want := range map[string]string{
+		"run": `{"id":"` + testRunID + `"}`, "run_id": `"` + testRunID + `"`, "target": `null`,
+		"subject": `{"ref":"a3f-0b2-07","type":"item"}`, "subject_ref": `"a3f-0b2-07"`,
+		"author": `{"display_name":"Asha","id":"` + testUserA + `"}`, "author_id": `"` + testUserA + `"`, "author_name": `"Asha"`, "assignee": `null`,
+	} {
+		if got := asJSON(th[field]); got != want {
+			t.Errorf("thread %s: %s, want %s", field, got, want)
+		}
+	}
+	path := "/forum/api/v1/threads/" + th["id"].(string)
+	rep := decodeMap(t, doReq(h, "POST", path+"/replies", "dev:asha", `{"body":"More"}`, nil))
+	if rep["thread"] != th["id"] || rep["thread_id"] != th["id"] || asJSON(rep["author"]) != asJSON(th["author"]) {
+		t.Errorf("reply: %v", rep)
+	}
+	att := decodeMap(t, doReq(h, "POST", path+"/attachments", "dev:asha",
+		fmt.Sprintf(`{"name":"a.png","content_type":"image/png","size_bytes":1,"sha256":"%s","reply":"%s"}`, strings.Repeat("a", 64), rep["id"]), nil))["attachment"].(map[string]any)
+	if att["reply"] != rep["id"] || att["reply_id"] != rep["id"] || att["thread"] != th["id"] {
+		t.Errorf("attachment: %v", att)
+	}
+	// With no name there is no object, so a client never shows an empty name.
+	store.users, core.names = map[string]string{}, nil
+	if got := decodeMap(t, doReq(h, "GET", path, "dev:asha", "", nil)); got["author"] != nil || got["author_id"] != testUserA {
+		t.Errorf("author without a name: %v, %v", got["author"], got["author_id"])
+	}
+
+	// A reply to a closed thread has a problem type of its own.
+	made := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", `{"type":"grievance","title":"Help","body":"Please"}`, nil)
+	path = "/forum/api/v1/threads/" + decodeMap(t, made)["id"].(string)
+	if r := doReq(h, "POST", path+"/status", "dev:asha", `{"status":"withdrawn"}`, map[string]string{"If-Match": made.Header().Get("ETag")}); r.Code != 200 {
+		t.Fatalf("withdraw: %d %s", r.Code, r.Body.String())
+	}
+	if r := doReq(h, "POST", path+"/replies", "dev:asha", `{"body":"Late"}`, nil); r.Code != 409 || problemType(t, r) != "thread-closed" {
+		t.Errorf("reply to a closed thread: %d %s", r.Code, r.Body.String())
+	}
+	var we *web.Error
+	if err := mapDBError(&pgconn.PgError{Code: "23514", Message: "thread-closed"}); !errors.As(err, &we) || we.Kind.Suffix != "thread-closed" {
+		t.Errorf("thread-closed of the database: %v", err)
+	}
+}
