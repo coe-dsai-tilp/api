@@ -111,6 +111,7 @@ $env:CORE_URL="http://localhost:8080"
 $env:FORUM_SERVICE_TOKEN="dev-forum-service-token"
 $env:FORUM_CALLBACK_TOKEN="dev-forum-callback-token"
 $env:FORUM_DB_IDEMPOTENCY="1"
+$env:APP_ENV="development"   # the default. Any other value refuses DEV_AUTH=1
 $env:DEV_AUTH="1"
 go run ./cmd/forum
 
