@@ -294,8 +294,10 @@ Not done yet:
 - If a run is taken down and restored while a new revision is published, some of its public links can
   be dead until the `run.rebuild_public` after it has run.
 - The folder `build-*` of a killed worker stays in `WORKER_DIR`. Remove it before the next start.
-- Links to the files of an old revision, public or protected, stop working after a new one, also if
+- Links to the files of an old revision stop working after a new upload. Protected ones stop also if
   only the dates are new. Learners get the new address when they load the outline again.
+- If the scanner goes away while the worker runs, a build waits 15 minutes for it in each of its three
+  tries. Then it fails, and the author reads only that there was an internal error.
 - When access is opened or a run is restored, its public links are there at once, but its files only
   after the Job has run. If that fails three times, they stay dead until the next change or upload.
 - The audit event `run.purge` that commons asks for is not written. The one for the takedown is.

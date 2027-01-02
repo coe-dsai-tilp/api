@@ -106,11 +106,15 @@ func (m *memory) Read(_ context.Context, key string, _ int64, w io.Writer) error
 type hooked struct {
 	bucket
 	copying func()
+	broken  error // what Copy returns
 }
 
 func (h *hooked) Copy(ctx context.Context, from, to string, meta uploads.Meta) error {
 	if h.copying != nil {
 		h.copying()
+	}
+	if h.broken != nil {
+		return h.broken
 	}
 	return h.bucket.Copy(ctx, from, to, meta)
 }
@@ -576,6 +580,26 @@ func TestLostJob(t *testing.T) {
 			t.Errorf("%s of another run is gone (%v)", key, err)
 		}
 	}
+}
+
+// Without its public copy an open course is not published: its links would lead nowhere.
+func TestNoPublicCopy(t *testing.T) {
+	p := setupPublish(t)
+	p.work(p.upload(course, courseFiles...), "succeeded 1")
+	p.approve()
+	p.copies()
+	job := p.upload(course, courseFiles...)
+	p.exec(`UPDATE job SET status = 'processing', attempts = 1, started_at = now() WHERE id = $1`, job)
+	p.store.broken = errors.New("the store is full")
+	save, err := p.builder.Handle(t.Context(), worker.Job{ID: job, Kind: "revision.build", RunID: &p.id, Attempt: 1})
+	if save != nil || !errors.Is(err, p.store.broken) {
+		t.Fatalf("err = %v", err)
+	}
+	p.store.broken = nil
+	p.exec(`UPDATE job SET status = 'failed', finished_at = now(), problem = '{"title": "x"}' WHERE id = $1`, job)
+	p.copies()
+	p.want("files", p.files("runs/"), allFiles)
+	p.want("outline", p.outline(""), "Welcome:public Strange:none Sample:none")
 }
 
 // What a person did in the database must not cost the files of a course.
