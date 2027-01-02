@@ -293,6 +293,8 @@ Not done yet:
   ones. After the last try the private ones stay, also if the store or the database was down then.
 - If a run is taken down and restored while a new revision is published, some of its public links can
   be dead until the `run.rebuild_public` after it has run.
+- A run whose revision has no files in the store, as in the demo seed, makes `run.rebuild_public` fail
+  as soon as anything of it is public.
 - The folder `build-*` of a killed worker stays in `WORKER_DIR`. Remove it before the next start.
 - Links to the files of an old revision stop working after a new upload. Protected ones stop also if
   only the dates are new. Learners get the new address when they load the outline again.

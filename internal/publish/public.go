@@ -96,21 +96,20 @@ func (p PublicCopy) match(ctx context.Context, s state, have []uploads.Object) e
 	root := "public/runs/" + s.run.ID + "/"
 	want := map[string]string{} // by public key, where it comes from
 	size := map[string]int64{}
-	missing := false
+	missing, foreign := false, false // the revision has no files, or a folder that is not its own
 	if s.revision != nil {
 		from := catalogue.RevisionPrefix(s.run.ID, s.revision.RevNo, s.revision.S3Prefix)
 		to := catalogue.PublicPrefix(s.run.ID, s.revision.RevNo, s.revision.S3Prefix)
 		if !strings.HasPrefix(to, root) { // one that was put in by hand
-			if strings.Count(to, "/") < 4 || folderOfRun.MatchString(to) {
-				return fmt.Errorf("the revision has the folder %q, which may hold files of other runs", to)
+			if foreign = strings.Count(to, "/") < 4 || folderOfRun.MatchString(to); !foreign {
+				more, err := p.Store.List(ctx, to)
+				if err != nil {
+					return err
+				}
+				have = append(have, more...)
 			}
-			more, err := p.Store.List(ctx, to)
-			if err != nil {
-				return err
-			}
-			have = append(have, more...)
 		}
-		if anyPublic(&s.run, s.revision) {
+		if !foreign && anyPublic(&s.run, s.revision) {
 			files, err := p.Store.List(ctx, from)
 			if err != nil {
 				return err
@@ -136,6 +135,10 @@ func (p PublicCopy) match(ctx context.Context, s state, have []uploads.Object) e
 	// This comes first, as a takedown is more urgent than anything.
 	if err := p.Store.Delete(ctx, gone); err != nil {
 		return err
+	}
+	// Not before the files of this Run are gone that nobody may read.
+	if foreign && anyPublic(&s.run, s.revision) {
+		return fmt.Errorf("revision %d has the folder %q, which may hold files of other runs", s.revision.RevNo, s.revision.S3Prefix)
 	}
 	if missing {
 		return fmt.Errorf("revision %d has no files in the store, so its public copy cannot be made", s.revision.RevNo)

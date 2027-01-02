@@ -614,7 +614,7 @@ func TestEditedByHand(t *testing.T) {
 		t.Helper()
 		id := p.scalar(`INSERT INTO job (kind, run_id, status, attempts, started_at) VALUES ('run.rebuild_public', $1, 'processing', 1, now()) RETURNING id::text`, p.id)
 		_, err := publish.PublicCopy{Pool: p.builder.Pool, Store: p.store}.Handle(t.Context(), worker.Job{ID: id, Kind: "run.rebuild_public", RunID: &p.id, Attempt: 1})
-		p.exec(`UPDATE job SET status = 'failed', finished_at = now(), problem = '{"title": "x"}' WHERE id = $1`, id)
+		p.exec(`UPDATE job SET status = 'succeeded', finished_at = now() WHERE id = $1`, id) // copies() wants none that failed
 		return err
 	}
 	edit := func(prefix string) {
@@ -640,8 +640,24 @@ func TestEditedByHand(t *testing.T) {
 			t.Errorf("%q: %v", prefix, err)
 		}
 	}
+	// Nothing of the Run is public then. Its own files go, also in a takedown, and no others.
+	p.want("its own are gone", p.files("public/runs/"), "")
+	other := "public/runs/11111111-2222-3333-4444-555555555555/1/" + p.tag + ".html"
+	for _, key := range []string{other, "public/runs/" + p.id + "/old/a.html"} {
+		if err := p.store.Put(t.Context(), key, 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", uploads.Meta{}, func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("")), nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.expect(p.do("POST", "/runs/"+p.run+"/suspend", p.admin, "application/json", `{"reason": "test"}`), 200, "")
+	p.copies()
+	p.want("a takedown", p.files("public/runs/"), "")
+	if l, err := p.store.List(t.Context(), other); err != nil || len(l) != 1 {
+		t.Errorf("the file of another run is gone (%v)", err)
+	}
 	edit(mine)
-	p.want("still there", p.files("public/runs/"), public)
+	p.expect(p.do("POST", "/runs/"+p.run+"/restore", p.admin, "application/json", `{"reason": "test"}`), 200, "")
+	p.copies()
+	p.want("there again", p.files("public/runs/"), public)
 
 	// The private files are gone. What is public stays, unless it may not.
 	all, err := p.store.List(t.Context(), mine)
