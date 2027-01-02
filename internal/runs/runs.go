@@ -803,7 +803,8 @@ func (h *Handlers) Submit(w http.ResponseWriter, r *http.Request) error {
 
 // Approve is POST /runs/{run}/approve: draft or submitted to the status the
 // dates imply (scheduled, or later for a late approval). Needs current_rev
-// of 1 or more and the dates, else 409 with missing.
+// of 1 or more and the dates, else 409 with missing. A run.rebuild_public Job
+// makes the public copy.
 func (h *Handlers) Approve(w http.ResponseWriter, r *http.Request) error {
 	if err := readEmpty(r); err != nil {
 		return err
@@ -821,7 +822,12 @@ func (h *Handlers) Approve(w http.ResponseWriter, r *http.Request) error {
 			if _, err := tx.Exec(ctx, `UPDATE run SET approved_by = $2, approved_at = now() WHERE id = $1`, ru.ID, actor); err != nil {
 				return "", err
 			}
-			return "", setStatus(ctx, tx, ru, to, actor, "run.approve", nil)
+			if err := setStatus(ctx, tx, ru, to, actor, "run.approve", nil); err != nil {
+				return "", err
+			}
+			// A Run that nobody could see has no public copy yet, also not of its teasers.
+			return jobs.Insert(ctx, tx, jobs.New{Kind: jobs.RunRebuildPublic, CreatedBy: actor, RunID: ru.ID,
+				Params: map[string]any{"cause": "approve"}})
 		},
 	}, "")
 }

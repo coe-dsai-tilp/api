@@ -32,7 +32,7 @@ import (
 //	   "starts_at": "2027-01-11T09:00:00+05:30", "was": "week1/old-name.pdf"}
 //	]}
 //
-// path is a file, or a folder with all that is in it. was is for a lesson that was renamed:
+// path is a file, or a folder with all that is in it, whose index.html opens first. was is for a lesson that was renamed:
 // its path in revision was_in, so that it keeps its id and the progress of the learners.
 // The path may go to a new lesson in the same upload. Authors do not choose ids.
 const ManifestName = "manifest.json"
@@ -196,6 +196,8 @@ func (b *Bundle) checkManifest() error {
 			bad.add(at("path"), "%q is a folder. Write it with a / at the end.", short(it.Path))
 		case !has[it.Path]:
 			bad.add(at("path"), "%q is not in the ZIP.", short(it.Path))
+		case strings.HasSuffix(it.Path, "/") && !has[it.Path+"index.html"]:
+			bad.add(at("path"), "%q has no index.html. That is the page that opens first.", short(it.Path))
 		}
 		if j, twice := paths[it.Path]; twice && it.Path != "" {
 			bad.add(at("path"), "Item %d has the same path.", j)

@@ -192,18 +192,15 @@ const testFile = `X5O!P%@AP[4\PZX54(P^)7CC)7}$` + `EICAR-STANDARD-ANTIVIRUS-TEST
 // without giving up. A scanner without signatures, or with a limit that is too low, does
 // not pass. It takes as long as one large file.
 func (c Clamd) Check(ctx context.Context) error {
-	found, err := c.File(ctx, strings.NewReader(testFile))
-	if err != nil {
+	if err := c.Ready(ctx); err != nil {
 		return err
-	}
-	if found == "" {
-		return errors.New("clamd does not find the test file. Does it have its signatures?")
 	}
 	nested, err := deep()
 	if err != nil {
 		return err
 	}
-	if found, err = c.File(ctx, bytes.NewReader(nested)); !errors.Is(err, ErrIncomplete) {
+	found, err := c.File(ctx, bytes.NewReader(nested))
+	if !errors.Is(err, ErrIncomplete) {
 		return errors.Join(fmt.Errorf("clamd does not say when it gives up (it says %q). Set AlertExceedsMax yes", found), err)
 	}
 	locked, err := encrypted()
@@ -220,6 +217,15 @@ func (c Clamd) Check(ctx context.Context) error {
 		return fmt.Errorf("clamd finds %q in a clean file", found)
 	}
 	return nil
+}
+
+// Ready proves only that clamd answers and has signatures. It is quick.
+func (c Clamd) Ready(ctx context.Context) error {
+	found, err := c.File(ctx, strings.NewReader(testFile))
+	if err == nil && found == "" {
+		err = errors.New("clamd does not find the test file. Does it have its signatures?")
+	}
+	return err
 }
 
 // largest is a file of Max bytes that looks like a video: it begins like an MP4, and then
