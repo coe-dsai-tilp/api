@@ -43,6 +43,7 @@ var (
 type CoreClient interface {
 	Caller(ctx context.Context, token string, permissions []string) (Caller, []Grant, error)
 	RunScope(ctx context.Context, run, requestID string) (RunScope, error)
+	CheckRunVisible(ctx context.Context, token, run string) error
 	LookupNames(ctx context.Context, ids []string) ([]UserName, error)
 	SendNotice(ctx context.Context, idempotencyKey, userID, ref string) (Notice, error)
 }
@@ -88,6 +89,7 @@ type Caller struct {
 	ID          string
 	DisplayName string
 	Suspended   bool
+	Onboarding  bool // on-boarding is not finished
 }
 
 type Grant struct {
@@ -130,6 +132,9 @@ func (c *Core) Caller(ctx context.Context, token string, permissions []string) (
 		ID          string `json:"id"`
 		DisplayName string `json:"display_name"`
 		Status      string `json:"status"`
+		Onboarding  struct {
+			Finished *bool `json:"finished"`
+		} `json:"onboarding"`
 	}
 	if err := c.get(ctx, c.apiURL+"/users/me", token, false, &user); err != nil {
 		return Caller{}, nil, err
@@ -139,6 +144,9 @@ func (c *Core) Caller(ctx context.Context, token string, permissions []string) (
 	}
 	if user.Status == "erased" {
 		return Caller{}, nil, ErrCoreUserErased
+	}
+	if user.Onboarding.Finished == nil {
+		return Caller{}, nil, fmt.Errorf("%w: missing on-boarding state", ErrCoreUnavailable)
 	}
 	name := strings.TrimSpace(user.DisplayName)
 	if name == "" {
@@ -179,7 +187,7 @@ func (c *Core) Caller(ctx context.Context, token string, permissions []string) (
 		// Never trust permission grants returned alongside suspended=true.
 		out = []Grant{}
 	}
-	return Caller{ID: strings.ToLower(user.ID), DisplayName: name, Suspended: suspended}, out, nil
+	return Caller{ID: strings.ToLower(user.ID), DisplayName: name, Suspended: suspended, Onboarding: !*user.Onboarding.Finished}, out, nil
 }
 
 // RunScope fetches the Run/Course/Org hierarchy from Core's root internal route.
@@ -196,6 +204,12 @@ func (c *Core) RunScope(ctx context.Context, run, requestID string) (RunScope, e
 		return RunScope{}, fmt.Errorf("%w: incomplete run scope", ErrCoreUnavailable)
 	}
 	return scope, nil
+}
+
+// CheckRunVisible asks Core for the Run with the caller's token. Core answers 404 for a
+// Run that is not published, unless the caller is staff of it.
+func (c *Core) CheckRunVisible(ctx context.Context, token, run string) error {
+	return c.get(ctx, c.apiURL+"/runs/"+url.PathEscape(run), token, false, nil)
 }
 
 // LookupNames fetches display names only from Core using the forum service token.

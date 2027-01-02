@@ -72,11 +72,11 @@ func (s *Server) createInfraction(w http.ResponseWriter, r *http.Request, tx Tx)
 		scope = scopeFor(rpt.RunID, rpt.CourseID, rpt.OrgID)
 		runID, courseID, orgID = rpt.RunID, rpt.CourseID, rpt.OrgID
 	} else if req.Run != "" {
-		found, err := s.Core.RunScope(r.Context(), req.Run, web.RequestID(r.Context()))
+		found, err := s.findRun(r.Context(), req.Run)
 		if err != nil {
-			return coreProblem(err)
+			return err
 		}
-		scope = &found
+		scope = found
 		runID, courseID, orgID = &scope.Run.ID, &scope.Course.ID, &scope.Org.ID
 	}
 
@@ -142,9 +142,9 @@ func (s *Server) listInfractions(w http.ResponseWriter, r *http.Request, tx Tx) 
 		return web.InvalidField("?status", "Status must be active or overturned.")
 	}
 	if run != "" && !isUUID(run) {
-		found, err := s.Core.RunScope(r.Context(), run, web.RequestID(r.Context()))
+		found, err := s.findRun(r.Context(), run)
 		if err != nil {
-			return coreProblem(err)
+			return err
 		}
 		run = found.Run.ID
 	}

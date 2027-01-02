@@ -27,6 +27,7 @@ type stubCore struct {
 		err    error
 	}
 	scopes     map[string]RunScope
+	hidden     map[string]bool // Runs that are not published
 	scopeErr   error
 	names      map[string]string
 	lookupErr  error
@@ -53,6 +54,13 @@ func (s *stubCore) RunScope(_ context.Context, run, _ string) (RunScope, error) 
 		return RunScope{}, &CoreError{Status: 404, Kind: "not-found"}
 	}
 	return sc, nil
+}
+
+func (s *stubCore) CheckRunVisible(_ context.Context, token, run string) error {
+	if _, ok := s.callers[token]; !ok || s.hidden[run] {
+		return &CoreError{Status: 404, Kind: "not-found"}
+	}
+	return nil
 }
 
 func (s *stubCore) LookupNames(_ context.Context, ids []string) ([]UserName, error) {
@@ -1006,6 +1014,13 @@ func TestMapDBError(t *testing.T) {
 	}
 }
 
+// problemType is the last part of the type of a problem.
+func problemType(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	typ, _ := decodeMap(t, rec)["type"].(string)
+	return typ[strings.LastIndex(typ, "/")+1:]
+}
+
 func TestTextThatPostgreSQLRefuses(t *testing.T) {
 	h, _, _, _ := newTestServer(t)
 	for path, want := range map[string]int{
@@ -1019,6 +1034,112 @@ func TestTextThatPostgreSQLRefuses(t *testing.T) {
 	for _, body := range []string{`{"type":"grievance","title":"a\u0000","body":"b"}`, "{\"type\":\"grievance\",\"title\":\"a\xff\",\"body\":\"b\"}"} {
 		if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", body, nil); r.Code != 422 {
 			t.Errorf("POST %q: %d %s", body, r.Code, r.Body.String())
+		}
+	}
+}
+
+func TestOnboardingGate(t *testing.T) {
+	h, _, core, _ := newTestServer(t)
+	setOnboarding := func(token string, v bool) {
+		c := core.callers[token]
+		c.caller.Onboarding = v
+		core.callers[token] = c
+	}
+	setOnboarding("dev:asha", true)
+	setOnboarding("dev:suspended", true)
+	const grievance = `{"type":"grievance","title":"Help","body":"Please"}`
+	key := map[string]string{IdempotencyHeader: testKey}
+
+	for _, call := range [][3]string{
+		{"GET", "/threads", ""}, {"GET", "/threads?type=grievance&mine=true", ""}, {"GET", "/threads/DIS-2026-000001", ""},
+		{"GET", "/infractions", ""}, {"POST", "/threads/search", `{}`}, {"POST", "/threads", grievance},
+		{"POST", "/threads", `{"type":"discussion","run":"cs101","title":"Hi","body":"Hi"}`},
+	} {
+		r := doReq(h, call[0], "/forum/api/v1"+call[1], "dev:asha", call[2], key)
+		if r.Code != 403 || problemType(t, r) != "onboarding-required" {
+			t.Errorf("%s %s before on-boarding: %d %s", call[0], call[1], r.Code, r.Body.String())
+		}
+	}
+	// Public data and what the UI asks at the start still answer.
+	if r := doReq(h, "GET", "/forum/api/v1/thread-types", "", "", nil); r.Code != 200 {
+		t.Errorf("thread-types: %d", r.Code)
+	}
+	for _, q := range []string{"", "?run=cs101", "?run=none"} {
+		r := doReq(h, "GET", "/forum/api/v1/me/capabilities"+q, "dev:asha", "", nil)
+		if got := strings.TrimSpace(r.Body.String()); r.Code != 200 || got != `{"create":[],"handle":[],"infraction_record":false,"onboarding_required":true,"suspended":false}` {
+			t.Errorf("capabilities%s before on-boarding: %d %s", q, r.Code, got)
+		}
+	}
+	// A suspended User keeps their grievances, as they keep the privacy calls in Core.
+	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:suspended", grievance, nil); r.Code != 201 {
+		t.Errorf("grievance of a suspended user: %d %s", r.Code, r.Body.String())
+	}
+	if r := doReq(h, "GET", "/forum/api/v1/me/capabilities", "dev:suspended", "", nil); r.Code != 200 || decodeMap(t, r)["suspended"] != true {
+		t.Errorf("capabilities of a suspended user: %d %s", r.Code, r.Body.String())
+	}
+	// The refusal is not kept for the Idempotency-Key.
+	setOnboarding("dev:asha", false)
+	if r := doReq(h, "POST", "/forum/api/v1/threads", "dev:asha", grievance, key); r.Code != 201 {
+		t.Errorf("after on-boarding: %d %s", r.Code, r.Body.String())
+	}
+}
+
+func TestRunThatIsNotPublished(t *testing.T) {
+	h, _, core, _ := newTestServer(t)
+	draft := RunScope{}
+	draft.Run.ID, draft.Course.ID, draft.Org.ID = "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d", testCrsID, testOrgID
+	core.scopes["draft1"] = draft
+	core.hidden = map[string]bool{draft.Run.ID: true}
+	course := testCrsID
+	add := func(token, id string, grants ...Grant) {
+		c := core.callers[token]
+		c.caller, c.grants = Caller{ID: id, DisplayName: token}, grants
+		core.callers[token] = c
+	}
+	platform := func(p string) Grant { return Grant{Permission: p, ScopeType: "platform"} }
+	add("dev:outsider", "88888888-8888-4888-8888-888888888881", platform("content.read"), platform("post.read"), platform("post.create"))
+	add("dev:author", "88888888-8888-4888-8888-888888888882", Grant{Permission: "run.write", ScopeType: "course", ScopeID: &course})
+	add("dev:learner", "88888888-8888-4888-8888-888888888883", Grant{Permission: "content.read", ScopeType: "run", ScopeID: &draft.Run.ID})
+	add("dev:moderator", "88888888-8888-4888-8888-888888888884", platform("post.moderate"))
+
+	post := func(typ, run string) [3]string {
+		return [3]string{"POST", "/threads", fmt.Sprintf(`{"type":%q,"run":%q,"title":"Hi","body":"Hi"}`, typ, run)}
+	}
+	get := func(path string) [3]string { return [3]string{"GET", path, ""} }
+	do := func(token string, c [3]string) *httptest.ResponseRecorder {
+		return doReq(h, c[0], "/forum/api/v1"+c[1], token, c[2], nil)
+	}
+	// An outsider cannot tell it from a run that does not exist.
+	for _, calls := range [][2][3]string{
+		{get("/me/capabilities?run=draft1"), get("/me/capabilities?run=none")},
+		{get("/threads?run=draft1"), get("/threads?run=none")},
+		{get("/infractions?run=draft1"), get("/infractions?run=none")},
+		{post("content_report", "draft1"), post("content_report", "none")},
+		{post("discussion", "draft1"), post("discussion", "none")},
+		{post("grievance", "draft1"), post("grievance", "none")},
+	} {
+		r, unknown := do("dev:outsider", calls[0]), do("dev:outsider", calls[1])
+		if r.Code != 404 || unknown.Code != 404 || decodeMap(t, r)["detail"] != decodeMap(t, unknown)["detail"] {
+			t.Errorf("outsider, %s %s: %d %s, unknown %d %s", calls[0][0], calls[0][1], r.Code, r.Body.String(), unknown.Code, unknown.Body.String())
+		}
+	}
+	for _, c := range []struct {
+		token string
+		call  [3]string
+		want  int
+	}{
+		{"dev:outsider", get("/me/capabilities?run=cs101"), 200},
+		{"dev:outsider", post("content_report", "cs101"), 201},
+		{"dev:author", get("/me/capabilities?run=draft1"), 200},
+		{"dev:author", get("/threads?run=draft1"), 200},
+		{"dev:author", post("grievance", "draft1"), 201},
+		{"dev:learner", get("/me/capabilities?run=draft1"), 200},
+		{"dev:learner", post("content_report", "draft1"), 201},
+		{"dev:moderator", get("/me/capabilities?run=draft1"), 200},
+		{"dev:suspended", post("grievance", "draft1"), 201},
+	} {
+		if r := do(c.token, c.call); r.Code != c.want {
+			t.Errorf("%s, %s %s: %d, want %d: %s", c.token, c.call[0], c.call[1], r.Code, c.want, r.Body.String())
 		}
 	}
 }

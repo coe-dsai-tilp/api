@@ -21,8 +21,9 @@ The SQL migrations live solely in `pgdb` under `src/forum/migrations/`.
 ## Architecture & Core boundary
 
 - **Core user endpoints (`/api/v1/*`):** called with the **caller's bearer token**
-  - `GET /api/v1/users/me` — resolve Core user ID, display name, and status
+  - `GET /api/v1/users/me` — resolve Core user ID, display name, status, and whether on-boarding is finished
   - `GET /api/v1/users/me/permissions?names=...` — fresh per-request grants for the 10 forum permissions (`post.read`, `post.create`, `post.moderate`, `report.handle`, `run.write`, `content.read`, `grievance.handle`, `infraction.record`, `note.create`, `note.read`)
+  - `GET /api/v1/runs/{run}` — asked when a caller names a Run that none of their grants covers. A Run that Core does not show them is `404`, like one that does not exist
   - `POST /api/v1/users/lookup` — service-token lookup of display names only (batched ≤100 IDs)
 - **Core internal endpoints (root path, no `/api/v1` prefix):** called with `FORUM_SERVICE_TOKEN`
   - `GET /internal/runs/{run}/scope` — Run/Course/Org hierarchy
@@ -30,6 +31,7 @@ The SQL migrations live solely in `pgdb` under `src/forum/migrations/`.
   - `GET /internal/permission-holders` — who holds a permission at a place, for the worker and non-blocking `staff_note` audience warnings
 - **Fail closed:** redirects are refused, responses are size-limited and strictly typed, and any Core outage/timeout/malformed response returns `503 service-unavailable`.
 - **Suspended users:** when Core returns `suspended: true` (or `status: "suspended"/"erasure_pending"`), permission grants are stripped and callers retain grievance-only access (`GET /me/capabilities`, `GET /threads?type=grievance&mine=true`, reading/creating/replying to/withdrawing/attaching files to their own grievances only, and viewing their own infractions to appeal). All other list/search/read/write calls return `403 user-suspended`.
+- **Before on-boarding is finished:** every call is `403 onboarding-required`, as in Core, but for `thread-types` and `GET /me/capabilities`, which then gives empty lists and `onboarding_required: true`. Suspended users are not asked for it.
 - **Erased users:** `410 user-erased` on API calls; `POST /forum/api/v1/internal/erasures` calls `forum_erase_user(id)` with no caller set, anonymising `forum_user` to `"Deleted user"` while keeping posts/records per retention rules.
 
 ## HTTP API (`/forum/api/v1`)
@@ -38,7 +40,7 @@ The SQL migrations live solely in `pgdb` under `src/forum/migrations/`.
 |---|---|---|
 | `GET /healthz`, `GET /readyz` | Public | Liveness / readiness (`503` if DB or deps unavailable) |
 | `GET /forum/api/v1/thread-types` | Public | Reference thread types incl. `ref_prefix` and `edit_minutes` (`Cache-Control: public, max-age=300`) |
-| `GET /forum/api/v1/me/capabilities` | Bearer | Optional `?run=`. Returns `create`, `handle`, `infraction_record`, `suspended` |
+| `GET /forum/api/v1/me/capabilities` | Bearer | Optional `?run=`. Returns `create`, `handle`, `infraction_record`, `suspended`, and `onboarding_required` when that is so |
 | `POST /forum/api/v1/threads` | Bearer | Supports `Idempotency-Key` (UUID). `post_report` requires `reason`; `staff_note` requires `audience` (1–50 UUIDs, emits non-blocking `warnings` for run-scoped users lacking staff permissions); `grievance` accepts optional `infraction_id` to appeal. Sets `Location` and `ETag` |
 | `GET /forum/api/v1/threads` | Bearer | Signed cursor pagination (`limit`, `cursor`) + filters (`type`, `run` UUID or short code, `course`, `org`, `status` single or CSV, `author`, `assignee`/`unassigned`, `q`, `mine`, `assigned_to_me`, `overdue`, `created_from`/`to`, `due_from`/`to`, `last_activity_from`/`to`) + `sort` (`-last_activity_at`, `due_at`, `-created_at`). Includes `reply_count` and `can` |
 | `POST /forum/api/v1/threads/search` | Bearer | Same as `GET /threads`, supporting JSON body `status: {"in":[...]}` and `created_at`/`due_at`/`last_activity_at` `{from, to}` ranges |

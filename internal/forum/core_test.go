@@ -26,11 +26,11 @@ func TestCoreCallerSuccessAndSuspended(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/users/me":
 			if got := r.Header.Get("Authorization"); got == "Bearer tok-ok" {
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": testUserA, "display_name": "Asha", "status": "active"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": testUserA, "display_name": "Asha", "status": "active", "onboarding": map[string]any{"finished": true}})
 				return
 			}
 			if got := r.Header.Get("Authorization"); got == "Bearer tok-susp" {
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": testUserB, "display_name": "Ravi", "status": "suspended"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": testUserB, "display_name": "Ravi", "status": "suspended", "onboarding": map[string]any{"finished": true}})
 				return
 			}
 			w.WriteHeader(http.StatusUnauthorized)
@@ -121,6 +121,13 @@ func TestCoreCallerFailuresFailClosed(t *testing.T) {
 			wantErr: ErrCoreUnavailable,
 		},
 		{
+			name: "missing on-boarding state",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": testUserA, "display_name": "Asha", "status": "active", "items": []any{}})
+			},
+			wantErr: ErrCoreUnavailable,
+		},
+		{
 			name: "redirect refused",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, "/elsewhere", http.StatusFound)
@@ -138,7 +145,7 @@ func TestCoreCallerFailuresFailClosed(t *testing.T) {
 			name: "invalid permission scope",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/users/me" {
-					_ = json.NewEncoder(w).Encode(map[string]any{"id": testUserA, "display_name": "Asha"})
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": testUserA, "display_name": "Asha", "onboarding": map[string]any{"finished": true}})
 					return
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -158,6 +165,44 @@ func TestCoreCallerFailuresFailClosed(t *testing.T) {
 				t.Fatalf("got %v, want %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestCoreCallerOnboarding(t *testing.T) {
+	for _, finished := range []bool{true, false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": testUserA, "status": "active", "onboarding": map[string]any{"finished": finished}, "items": []any{}})
+		}))
+		caller, _, err := NewCore(srv.URL, "svc-token", time.Second).Caller(context.Background(), "tok", []string{"post.read"})
+		srv.Close()
+		if err != nil || caller.Onboarding == finished {
+			t.Errorf("finished %v: got %+v, %v", finished, caller, err)
+		}
+	}
+}
+
+func TestCoreCheckRunVisible(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/runs/"+testRunID || r.Header.Get("Authorization") != "Bearer tok" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"x"}`))
+	}))
+	defer srv.Close()
+	c := NewCore(srv.URL, "svc-token", time.Second)
+	if err := c.CheckRunVisible(context.Background(), "tok", testRunID); err != nil {
+		t.Errorf("a visible run: %v", err)
+	}
+	var ce *CoreError
+	if err := c.CheckRunVisible(context.Background(), "tok", testOrgID); !errors.As(err, &ce) || ce.Status != 404 {
+		t.Errorf("a hidden run: %v", err)
+	}
+	// These would make another path of it.
+	for _, run := range []string{".", ".."} {
+		if _, err := c.RunScope(context.Background(), run, ""); !errors.As(err, &ce) || ce.Status != 404 {
+			t.Errorf("run %q: %v", run, err)
+		}
 	}
 }
 

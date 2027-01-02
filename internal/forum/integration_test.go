@@ -125,17 +125,17 @@ func TestForumEndToEndLive(t *testing.T) {
 		case r.Method == "GET" && r.URL.Path == "/api/v1/users/me":
 			switch authz {
 			case "Bearer dev:asha":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": ashaID, "display_name": "Asha", "status": "active"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": ashaID, "display_name": "Asha", "status": "active", "onboarding": map[string]any{"finished": true}})
 			case "Bearer dev:ravi":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": raviID, "display_name": "Ravi", "status": "active"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": raviID, "display_name": "Ravi", "status": "active", "onboarding": map[string]any{"finished": true}})
 			case "Bearer dev:mod":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": modID, "display_name": "Mod", "status": "active"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": modID, "display_name": "Mod", "status": "active", "onboarding": map[string]any{"finished": true}})
 			case "Bearer dev:mod2":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": mod2ID, "display_name": "Mod2", "status": "active"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": mod2ID, "display_name": "Mod2", "status": "active", "onboarding": map[string]any{"finished": true}})
 			case "Bearer dev:admin":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": adminID, "display_name": "Admin", "status": "active"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": adminID, "display_name": "Admin", "status": "active", "onboarding": map[string]any{"finished": true}})
 			case "Bearer dev:suspended":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": suspID, "display_name": "Sam", "status": "suspended"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": suspID, "display_name": "Sam", "status": "suspended", "onboarding": map[string]any{"finished": true}})
 			default:
 				w.WriteHeader(http.StatusUnauthorized)
 			}

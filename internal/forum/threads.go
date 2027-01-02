@@ -292,11 +292,11 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request, tx Tx) err
 	var runID, courseID, orgID *string
 	var scope *RunScope
 	if req.Run != "" {
-		found, err := s.Core.RunScope(r.Context(), req.Run, web.RequestID(r.Context()))
+		found, err := s.findRun(r.Context(), req.Run)
 		if err != nil {
-			return coreProblem(err)
+			return err
 		}
-		scope = &found
+		scope = found
 		runID, courseID, orgID = &scope.Run.ID, &scope.Course.ID, &scope.Org.ID
 	}
 
@@ -638,9 +638,9 @@ func (s *Server) queryThreads(w http.ResponseWriter, r *http.Request, tx Tx, pg 
 		return web.InvalidField("?sort", "Sort must be -last_activity_at, due_at, or -created_at.")
 	}
 	if in.Run != "" && !isUUID(in.Run) {
-		found, err := s.Core.RunScope(r.Context(), in.Run, web.RequestID(r.Context()))
+		found, err := s.findRun(r.Context(), in.Run)
 		if err != nil {
-			return coreProblem(err)
+			return err
 		}
 		in.Run = found.Run.ID
 	}

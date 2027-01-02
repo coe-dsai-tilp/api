@@ -14,6 +14,9 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
+// capabilitiesRoute answers also before on-boarding is finished, as /users/me does in Core.
+const capabilitiesRoute = "GET /forum/api/v1/me/capabilities"
+
 const permissionNames = "post.read,post.create,post.moderate,report.handle,run.write,content.read,grievance.handle,infraction.record,note.create,note.read"
 
 var (
@@ -117,7 +120,7 @@ func (s *Server) Handler(origins []string) http.Handler {
 
 	// User routes: every call verifies the bearer token, resolves fresh caller
 	// identity/permissions from Core, and executes inside an RLS-scoped transaction.
-	s.userRoute(mux, "GET /forum/api/v1/me/capabilities", false, s.capabilities)
+	s.userRoute(mux, capabilitiesRoute, false, s.capabilities)
 	s.userRoute(mux, "POST /forum/api/v1/threads", true, s.createThread)
 	s.userRoute(mux, "GET /forum/api/v1/threads", false, s.listThreads)
 	s.userRoute(mux, "POST /forum/api/v1/threads/search", false, s.searchThreads)
@@ -180,6 +183,10 @@ func (s *Server) userRoute(mux *http.ServeMux, pattern string, idempotent bool, 
 		case err != nil:
 			s.logger().ErrorContext(r.Context(), "core caller verification failed", "request_id", web.RequestID(r.Context()), "err", err)
 			return web.Problem(ServiceUnavailable, "Core could not verify this request.")
+		}
+		// Core's on-boarding gate. As there, a suspended User keeps what they may still do.
+		if caller.Onboarding && !caller.Suspended && pattern != capabilitiesRoute {
+			return web.Problem(web.OnboardingRequired, "Finish on-boarding first: POST /api/v1/users/me/onboarding.")
 		}
 
 		ctx := context.WithValue(r.Context(), stateKey{}, requestState{Caller: caller, Token: token, Grants: grants})
@@ -260,14 +267,24 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request, _ Tx) erro
 			"suspended":         true,
 		})
 	}
+	if state.Caller.Onboarding {
+		w.Header().Set("Cache-Control", "private, no-store")
+		return web.WriteJSON(w, http.StatusOK, map[string]any{
+			"create":              []string{},
+			"handle":              []string{},
+			"infraction_record":   false,
+			"suspended":           false,
+			"onboarding_required": true,
+		})
+	}
 	run := strings.TrimSpace(r.URL.Query().Get("run"))
 	var scope *RunScope
 	if run != "" {
-		found, err := s.Core.RunScope(r.Context(), run, web.RequestID(r.Context()))
+		found, err := s.findRun(r.Context(), run)
 		if err != nil {
-			return coreProblem(err)
+			return err
 		}
-		scope = &found
+		scope = found
 	}
 	create, handle := []string{}, []string{}
 	for _, t := range []string{"discussion", "post_report", "content_report", "grievance", "staff_note"} {
@@ -401,6 +418,34 @@ func narrowRunsForCaller(grants []Grant) (narrow bool, runIDs []string) {
 		}
 	}
 	return true, runIDs
+}
+
+// findRun asks Core where the Run is that the caller named. Core gives this for every
+// Run, so a Run that Core does not show to the caller is refused here, like one that
+// does not exist. Who works on the Run or takes part in it knows of it already. A
+// suspended User is not checked, because Core hides their grants: they can only file
+// a grievance, and may do that about any Run of theirs.
+func (s *Server) findRun(ctx context.Context, run string) (*RunScope, error) {
+	scope, err := s.Core.RunScope(ctx, run, web.RequestID(ctx))
+	if err != nil {
+		return nil, coreProblem(err)
+	}
+	state := callerState(ctx)
+	if !state.Caller.Suspended && !knowsRun(state.Grants, &scope) {
+		if err := s.Core.CheckRunVisible(ctx, state.Token, scope.Run.ID); err != nil {
+			return nil, coreProblem(err)
+		}
+	}
+	return &scope, nil
+}
+
+func knowsRun(grants []Grant, scope *RunScope) bool {
+	for _, g := range grants {
+		if g.ScopeType == "run" && g.ScopeID != nil && *g.ScopeID == scope.Run.ID {
+			return true
+		}
+	}
+	return isStaff(grants, scope)
 }
 
 func coreProblem(err error) error {
