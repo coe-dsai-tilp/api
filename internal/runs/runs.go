@@ -35,7 +35,6 @@ type Handlers struct {
 	Pager         *web.Pager
 	Log           *slog.Logger
 	PublicBaseURL string
-	Forum         *ForumNoteClient
 }
 
 // Statuses a Run can have.
@@ -833,17 +832,14 @@ func (h *Handlers) Approve(w http.ResponseWriter, r *http.Request) error {
 }
 
 // Reject is POST /runs/{run}/reject: submitted to draft, with a reason.
-// Each author of the Run gets a Notice holding the reason (api.md section
-// 3, Rejection). When Forum is configured, a best-effort staff_note is also
-// sent to POST /forum/api/v1/internal/notes after the transaction commits.
+// Each author of the Run gets a Notice holding the reason, and a Job has the
+// forum make a staff_note to them (api.md section 3, Rejection).
 func (h *Handlers) Reject(w http.ResponseWriter, r *http.Request) error {
 	reason, err := readReason(r)
 	if err != nil {
 		return err
 	}
-	var rejectedRun *catalogue.Run
-	var rejectActor string
-	err = h.act(w, r, action{
+	return h.act(w, r, action{
 		permission: "run.reject", forbidden: "You may not reject this run.",
 		apply: func(ctx context.Context, tx pgx.Tx, ru *catalogue.Run, actor, reason string) (string, error) {
 			if ru.Status != "submitted" {
@@ -852,60 +848,15 @@ func (h *Handlers) Reject(w http.ResponseWriter, r *http.Request) error {
 			if err := setStatus(ctx, tx, ru, "draft", actor, "run.reject", map[string]any{"reason": reason}); err != nil {
 				return "", err
 			}
-			cp := *ru
-			rejectedRun = &cp
-			rejectActor = actor
 			text := "Run " + ru.Short() + " (" + ru.Name + ") was sent back to draft. Reason: " + reason
-			return "", noticeAuthors(ctx, tx, ru, text)
+			if err := noticeAuthors(ctx, tx, ru, text); err != nil {
+				return "", err
+			}
+			// Core finds the authors, and queues run.rejection_note for the worker.
+			_, err := tx.Exec(ctx, `SELECT queue_rejection_note($1, $2)`, ru.ID, reason)
+			return "", err
 		},
 	}, reason)
-	if err == nil && rejectedRun != nil && h.Forum != nil {
-		h.notifyForumRejection(r.Context(), rejectedRun, rejectActor, reason)
-	}
-	return err
-}
-
-func (h *Handlers) notifyForumRejection(ctx context.Context, ru *catalogue.Run, actor, reason string) {
-	var rawAudience []string
-	err := pgx.BeginFunc(ctx, h.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT set_config('commons.user_id', '', true)`); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `SELECT user_id::text FROM forum_permission_holders('run.write', $1::uuid, $2::uuid, $3::uuid)`, ru.ID, ru.CourseID, ru.OrgID)
-		if err != nil {
-			return err
-		}
-		rawAudience, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	})
-	if err != nil {
-		if h.Log != nil {
-			h.Log.WarnContext(ctx, "forum rejection note: failed to read run authors", "run", ru.ID, "err", err)
-		}
-		return
-	}
-	audience := make([]string, 0, len(rawAudience))
-	for _, id := range rawAudience {
-		if id != actor {
-			audience = append(audience, id)
-		}
-	}
-	if len(audience) == 0 {
-		return
-	}
-	if len(audience) > 50 {
-		audience = audience[:50]
-	}
-	note := ForumNoteRequest{
-		Run:      ru.ID,
-		Author:   actor,
-		Audience: audience,
-		Title:    "Run rejected: " + ru.Short(),
-		Body:     "Run " + ru.Short() + " (" + ru.Name + ") was sent back to draft.\n\nReason: " + reason,
-	}
-	if err := h.Forum.SendRejectionNote(ctx, note); err != nil && h.Log != nil {
-		h.Log.WarnContext(ctx, "forum rejection note failed (Core Notice already sent)", "run", ru.ID, "err", err)
-	}
 }
 
 // Archive is POST /runs/{run}/archive: closed to archived. Access does not

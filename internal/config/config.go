@@ -51,10 +51,6 @@ type Config struct {
 	// ServiceTokens holds one credential per calling service
 	// (api-internal.md section 2): name=token pairs, comma separated.
 	ServiceTokens string // SERVICE_TOKENS
-
-	// Optional forum internal notes endpoint for rejected Runs.
-	ForumURL           string // FORUM_URL
-	ForumCallbackToken string // FORUM_CALLBACK_TOKEN
 }
 
 // Load reads and checks the configuration. Warnings are for the log.
@@ -81,8 +77,6 @@ func Load() (Config, []string, error) {
 		S3SecretKey:           os.Getenv("S3_SECRET_KEY"),
 		ContentBaseURL:        strings.TrimRight(os.Getenv("CONTENT_BASE_URL"), "/"),
 		ServiceTokens:         os.Getenv("SERVICE_TOKENS"),
-		ForumURL:              strings.TrimRight(os.Getenv("FORUM_URL"), "/"),
-		ForumCallbackToken:    os.Getenv("FORUM_CALLBACK_TOKEN"),
 	}
 	if c.DatabaseURL == "" {
 		return c, nil, errors.New("DATABASE_URL is not set")
@@ -155,9 +149,6 @@ func Load() (Config, []string, error) {
 	}
 	if c.ServiceTokens == "" {
 		warn = append(warn, "SERVICE_TOKENS is not set: the internal calls refuse every service.")
-	}
-	if c.ForumURL != "" && c.ForumCallbackToken == "" {
-		warn = append(warn, "FORUM_URL is set without FORUM_CALLBACK_TOKEN: rejection staff notes will not be sent to the forum.")
 	}
 	if !strings.HasSuffix(c.ProblemBase, "/") {
 		c.ProblemBase += "/"
