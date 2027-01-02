@@ -14,7 +14,7 @@ import (
 const StartTTL = 30 * time.Second
 
 // Start is what a start token names (api.md flow 3, step 1): the User, the
-// Run, the revision, the item, an optional file path inside the item, and
+// Run, the revision, the item, the file to open, and
 // an expiry. It is signed, and not tracked for single use.
 type Start struct {
 	User   string `json:"u"`

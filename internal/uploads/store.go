@@ -61,7 +61,7 @@ func (s *S3) objectURL(key string) (*url.URL, error) {
 	if err != nil {
 		return nil, err
 	}
-	escaped := strings.TrimRight(u.EscapedPath(), "/") + "/" + url.PathEscape(s.Bucket) + "/" + escapeKey(key)
+	escaped := strings.TrimRight(u.EscapedPath(), "/") + "/" + url.PathEscape(s.Bucket) + "/" + EscapeKey(key)
 	decoded, err := url.PathUnescape(escaped)
 	if err != nil {
 		return nil, err
@@ -69,36 +69,78 @@ func (s *S3) objectURL(key string) (*url.URL, error) {
 	u.Path, u.RawPath = decoded, escaped
 	return u, nil
 }
-func escapeKey(k string) string {
-	parts := strings.Split(k, "/")
-	for i := range parts {
-		parts[i] = url.PathEscape(parts[i])
+
+// EscapeKey writes a key as a path of a URL. It escapes more than url.PathEscape does: S3
+// wants all but these characters escaped in what is signed, and it reads a + as a space.
+func EscapeKey(k string) string {
+	var b strings.Builder
+	for i := range len(k) {
+		c := k[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-._~/", c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
 	}
-	return strings.Join(parts, "/")
+	return b.String()
 }
 
+// StatusError is an answer of the store that is not a success.
+type StatusError struct {
+	Status int
+	Text   string
+}
+
+func (e *StatusError) Error() string { return "S3 " + e.Text }
+
+// request is for short bodies. It sends a body again if the connection was closed.
 func (s *S3) request(ctx context.Context, method, key, query string, body []byte, extra http.Header) (*http.Response, error) {
+	return s.send(ctx, s.Client, method, key, query, bytes.NewReader(body), int64(len(body)), shaHex(body), extra)
+}
+
+// send signs a request and sends it. payload is the SHA-256 of the body, and the store
+// refuses a body that has another.
+func (s *S3) send(ctx context.Context, client *http.Client, method, key, query string, body io.Reader, size int64, payload string, extra http.Header) (*http.Response, error) {
 	u, err := s.objectURL(key)
 	if err != nil {
 		return nil, err
 	}
+	query = strings.ReplaceAll(query, "+", "%20") // url.Values writes a space as a +, and a + as %2B
 	u.RawQuery = query
-	payload := shaHex(body)
 	now := time.Now().UTC()
 	stamp := now.Format("20060102T150405Z")
 	date := now.Format("20060102")
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
+	if size == 0 {
+		body = http.NoBody
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, err
 	}
+	req.ContentLength = size
 	if extra != nil {
 		req.Header = extra.Clone()
 	}
 	req.Header.Set("x-amz-content-sha256", payload)
 	req.Header.Set("x-amz-date", stamp)
-	canonHeaders := "host:" + u.Host + "\n" + "x-amz-content-sha256:" + payload + "\n" + "x-amz-date:" + stamp + "\n"
-	signed := "host;x-amz-content-sha256;x-amz-date"
-	canonical := method + "\n" + u.EscapedPath() + "\n" + query + "\n" + canonHeaders + "\n" + signed + "\n" + payload
+	// Every x-amz- header has to be signed, or the store refuses the request.
+	names := []string{"host"}
+	for name := range req.Header {
+		if n := strings.ToLower(name); strings.HasPrefix(n, "x-amz-") {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	var canonHeaders strings.Builder
+	for _, n := range names {
+		v := u.Host
+		if n != "host" {
+			v = req.Header.Get(n)
+		}
+		canonHeaders.WriteString(n + ":" + v + "\n")
+	}
+	signed := strings.Join(names, ";")
+	canonical := method + "\n" + u.EscapedPath() + "\n" + query + "\n" + canonHeaders.String() + "\n" + signed + "\n" + payload
 	ch := shaHex([]byte(canonical))
 	scope := date + "/" + s.Region + "/s3/aws4_request"
 	toSign := "AWS4-HMAC-SHA256\n" + stamp + "\n" + scope + "\n" + ch
@@ -108,7 +150,6 @@ func (s *S3) request(ctx context.Context, method, key, query string, body []byte
 	kSigning := hmac256(kService, "aws4_request")
 	sig := hex.EncodeToString(hmac256(kSigning, toSign))
 	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+s.AccessKey+"/"+scope+", SignedHeaders="+signed+", Signature="+sig)
-	client := s.Client
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -119,8 +160,9 @@ func (s *S3) request(ctx context.Context, method, key, query string, body []byte
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		err := fmt.Errorf("S3 %s: %s", resp.Status, strings.TrimSpace(string(msg)))
-		if resp.StatusCode == http.StatusNotFound {
+		var err error = &StatusError{resp.StatusCode, resp.Status + ": " + strings.TrimSpace(string(msg))}
+		// A bucket that is not there is a wrong setting, and no file is missing.
+		if resp.StatusCode == http.StatusNotFound && !strings.Contains(string(msg), "<Code>NoSuchBucket</Code>") {
 			err = fmt.Errorf("%w: %w", ErrNotFound, err)
 		}
 		return nil, err

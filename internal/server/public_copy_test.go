@@ -45,7 +45,7 @@ func TestScheduleKeepsPublicCopy(t *testing.T) {
 				}
 				r = e.do("GET", "/runs/"+runID+"/items/"+item, "", "", "")
 				e.expect(r, 200, "")
-				if href := r.body["read"].(map[string]any)["href"]; href != "https://cdn.test"+dir+"intro/" {
+				if href := r.body["read"].(map[string]any)["href"]; href != "https://cdn.test"+dir+"intro/index.html" {
 					t.Fatalf("href = %v, want %s", href, dir)
 				}
 			}

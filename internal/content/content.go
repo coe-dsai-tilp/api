@@ -16,6 +16,7 @@ import (
 	"github.com/coe-dsai-tilp/api/internal/auth"
 	"github.com/coe-dsai-tilp/api/internal/catalogue"
 	"github.com/coe-dsai-tilp/api/internal/ist"
+	"github.com/coe-dsai-tilp/api/internal/uploads"
 	"github.com/coe-dsai-tilp/api/internal/web"
 )
 
@@ -81,9 +82,18 @@ func cache(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// entry is the file to open of an item: itself, or the index.html of a folder, which
+// package bundle asks for (api.md section 3, Outline item).
+func entry(p string) string {
+	if strings.HasSuffix(p, "/") {
+		return p + "index.html"
+	}
+	return p
+}
+
 // publicURL is the stable CDN address of a public file of the revision.
 func (h *Handlers) publicURL(ru *catalogue.Run, rv *access.Revision, p string) string {
-	return strings.TrimRight(h.PublicBaseURL, "/") + "/" + catalogue.PublicPrefix(ru.ID, rv.RevNo, rv.S3Prefix) + strings.TrimLeft(p, "/")
+	return strings.TrimRight(h.PublicBaseURL, "/") + "/" + catalogue.PublicPrefix(ru.ID, rv.RevNo, rv.S3Prefix) + uploads.EscapeKey(strings.TrimLeft(p, "/"))
 }
 
 func strPtr(s string) *string { return &s }
@@ -93,7 +103,7 @@ func strPtr(s string) *string { return &s }
 func (h *Handlers) readInfo(d access.Decision, ru *catalogue.Run, rv *access.Revision, it *access.Item) ReadInfo {
 	switch d.Via {
 	case access.Public:
-		return ReadInfo{Allowed: true, Via: "public", Href: strPtr(h.publicURL(ru, rv, it.Path))}
+		return ReadInfo{Allowed: true, Via: "public", Href: strPtr(h.publicURL(ru, rv, entry(it.Path)))}
 	case access.Gated:
 		return ReadInfo{Allowed: true, Via: "gated", Href: strPtr("/api/v1/runs/" + ru.Short() + "/items/" + it.ItemID)}
 	}
@@ -181,9 +191,9 @@ func (h *Handlers) Item(w http.ResponseWriter, r *http.Request) error {
 	if d.Via == access.Public {
 		cache(w, r)
 		return web.WriteJSON(w, http.StatusOK, itemRead{ItemID: it.ItemID,
-			Read: ReadInfo{Allowed: true, Via: "public", Href: strPtr(h.publicURL(ru, rv, it.Path))}})
+			Read: ReadInfo{Allowed: true, Via: "public", Href: strPtr(h.publicURL(ru, rv, entry(it.Path)))}})
 	}
-	href, exp := h.Signer.StartURL(Start{User: callerID(r), Run: ru.ID, RevNo: rv.RevNo, ItemID: it.ItemID}, time.Now())
+	href, exp := h.Signer.StartURL(Start{User: callerID(r), Run: ru.ID, RevNo: rv.RevNo, ItemID: it.ItemID, Path: entry(it.Path)}, time.Now())
 	w.Header().Set("Cache-Control", "private, no-store")
 	if !wantsJSON(r) {
 		http.Redirect(w, r, href, http.StatusFound)

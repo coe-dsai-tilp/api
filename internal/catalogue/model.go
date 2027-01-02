@@ -28,7 +28,8 @@ var (
 	StaffPermissions = []string{"run.write", "run.approve", "run.takedown"}
 )
 
-func isPublicStatus(s string) bool {
+// IsPublicStatus says whether people who are not staff can see a Run in this status.
+func IsPublicStatus(s string) bool {
 	for _, p := range PublicStatuses {
 		if p == s {
 			return true
@@ -174,7 +175,7 @@ func FindRun(ctx context.Context, q db.Q, ref string, forUpdate bool) (*Run, err
 // anyone; draft, submitted and suspended only by holders of run.write,
 // run.approve or run.takedown on them.
 func CanSee(ctx context.Context, q db.Q, userID string, r *Run) (bool, error) {
-	if isPublicStatus(r.Status) {
+	if IsPublicStatus(r.Status) {
 		return true, nil
 	}
 	return authz.AnyOf(ctx, q, userID, StaffPermissions, r.Chain())
@@ -313,7 +314,7 @@ func (rd Renderer) RenderRun(r *Run, v View) RunJSON {
 	}
 	// public_base is returned only when the public copy holds something (api.md
 	// flow 3), once there is a revision and the Run is publicly visible.
-	if rd.PublicBaseURL != "" && r.CurrentRev != nil && isPublicStatus(r.Status) && r.publicCopyHolds() {
+	if rd.PublicBaseURL != "" && r.CurrentRev != nil && IsPublicStatus(r.Status) && r.publicCopyHolds() {
 		s := rd.PublicBaseURL + "/" + PublicPrefix(r.ID, *r.CurrentRev, r.S3Prefix)
 		out.PublicBase = &s
 	}

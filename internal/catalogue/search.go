@@ -59,7 +59,7 @@ func (h *Handlers) SearchCourses(w http.ResponseWriter, r *http.Request) error {
 			}
 			statuses = []string{}
 			for _, s := range asked {
-				if isPublicStatus(s) {
+				if IsPublicStatus(s) {
 					statuses = append(statuses, s)
 				}
 			}

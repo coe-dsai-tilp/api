@@ -313,6 +313,9 @@ func checkName(name string) string {
 		return "its name has a control character in it."
 	case strings.ContainsFunc(name, func(r rune) bool { return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 }):
 		return "its name has a character in it that turns the direction of the text."
+	case strings.ContainsAny(name, "\ufffe\uffff"):
+		// XML cannot hold them, so the store could not be told to delete the file.
+		return "its name has a character in it that is none. Rename it with plain letters."
 	case strings.Contains(name, ".."):
 		return "its name must not have .. in it." // the content host refuses that anywhere
 	case strings.Contains(name, `\`):

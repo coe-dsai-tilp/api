@@ -98,6 +98,8 @@ func TestRefused(t *testing.T) {
 		"backslash":     {good(entry{name: `x\b.html`}), `\ in it`},
 		"control":       {good(entry{name: "b\n.html"}), "control character"},
 		"dots":          {good(entry{name: "notes..v2.pdf"}), "not have .. in it"},
+		"no char":       {good(entry{name: "a\uffffb.html"}), "that is none"},
+		"no char 2":     {good(entry{name: "\ufffe.html"}), "that is none"},
 		"direction":     {good(entry{name: "a\u202egpj.html"}), "direction"},
 		"dot":           {good(entry{name: "x/./b.html"}), "a single ."},
 		"no utf-8":      {good(entry{name: "b\xff.html"}), "not UTF-8"},
@@ -264,7 +266,7 @@ func TestDeepManifest(t *testing.T) {
 	_, err := open(pack(t, entry{name: "Manifest.json", body: oneItem}, entry{name: "a.html"}), DefaultLimits)
 	refused(t, err, "in small letters")
 	// A file two folders below its lesson, and one that is not in the folder of the others.
-	if _, err = open(pack(t, entry{name: "w/x/y/b.txt"}, entry{name: "manifest.json", body: `{"version": 1, "items": [{"path": "w/", "title": "A", "kind": "page"}]}`}), DefaultLimits); err != nil {
+	if _, err = open(pack(t, entry{name: "w/x/y/b.txt"}, entry{name: "w/index.html"}, entry{name: "manifest.json", body: `{"version": 1, "items": [{"path": "w/", "title": "A", "kind": "page"}]}`}), DefaultLimits); err != nil {
 		t.Fatal(err)
 	}
 	_, err = open(pack(t, entry{name: "x/y/manifest.json", body: oneItem}, entry{name: "x/y/a.html"}), DefaultLimits)

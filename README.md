@@ -23,7 +23,7 @@ merge.
 | Auth | Bearer tokens verified against the issuer (`OIDC_*`), or unsigned `dev:<name>` tokens when `DEV_AUTH=1` (local only, refused unless `APP_ENV=development`) |
 | Access | `access_check()` in the database over the scope chain Run → Course → Org → platform; permission names (e.g. `run.write`), never role names, in handlers |
 | Audit | An `AuditEvent` is written on every write |
-| Jobs | Endpoints that start work insert a queued `job` row in their own transaction. `cmd/worker` can take and run them, but has no handler for any kind yet, so they stay queued |
+| Jobs | Endpoints that start work insert a queued `job` row in their own transaction. `cmd/worker` runs `revision.build`, `run.rebuild_public` and `run.purge`. All other kinds stay queued |
 | Uploads | S3/MinIO multipart store (`internal/uploads`), configured via `S3_*` variables; upload endpoints refuse calls when no store is configured |
 
 ### Access policies used in the tables
@@ -167,7 +167,7 @@ Reading is decided by the flow-3 decision table in `internal/access`
 | 81 | GET | `/api/v1/users/me/permissions` | PrivacyCall | Caller's permissions (`Permissions`) |
 | 82 | GET | `/internal/runs/{run}/scope` | Service token `forum` | Run scope chain (`RunScope`) |
 | 83 | POST | `/internal/notices` | Service token `forum` | Create a notice (`Notice`) |
-| 84 | GET | `/internal/gated-auth` | Service token `content` | Content-host auth subrequest (`GatedAuth`) |
+| 84 | GET | `/internal/gated-auth` | Service token `content` | Content-host auth subrequest (`GatedAuth`). `X-Commons-S3-Key` is escaped as the path of a URL |
 | 85 | GET | `/internal/runs/settings` | Service token `search` | Access settings of several runs, for the search indexer (`RunSettings`) |
 | 86 | GET | `/internal/permission-holders` | Service token `forum` | Who holds a permission at a place, so that the forum can tell them (`PermissionHolders`) |
 
@@ -207,8 +207,17 @@ current revision.
 | `S3_ENDPOINT`, `S3_REGION` | Upload store endpoint/region | `https://s3.ap-south-1.amazonaws.com`, `ap-south-1` |
 | `S3_UPLOADS_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | Upload store bucket (access key/secret required when set) | unset = uploads disabled |
 
-`cmd/worker` reads only `DATABASE_URL`, `PROBLEM_BASE` and `WORKER_INTERVAL`, how often it does its
-regular work (default `1m`, from `1s` through `1h`).
+`cmd/worker` reads `DATABASE_URL`, `PROBLEM_BASE`, the `S3_*` variables above, and:
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `WORKER_INTERVAL` | How often it does its regular work, from `1s` through `1h` | `1m` |
+| `S3_CONTENT_BUCKET` | The bucket for the files of published courses, another one than for uploads | unset = jobs about files stay queued |
+| `CLAMD_ADDRESS` | The virus scanner, `tcp://host:port` or `unix:///path` | unset = uploaded courses stay queued |
+| `WORKER_DIR` | Where a course is unpacked. Needs 7 GB free for the largest one | the temporary folder |
+
+It only needs to read from the uploads bucket, and to read, write, list and delete in the
+content bucket.
 
 PostgreSQL 16+ is required. Put the database password in a password file
 (`%APPDATA%\postgresql\pgpass.conf` on Windows) rather than in the URL.
@@ -247,10 +256,58 @@ first for the QA folders).
 
 ## Course uploads
 
-An author uploads a course as a ZIP. `internal/bundle` checks it, unpacks it and gives each
-lesson its id, and `internal/scan` looks for malware in every unpacked file. **Nothing uses
-them yet:** `revision.build` Jobs stay queued until the steps that store and publish a course
-are written too.
+An author uploads a course as a ZIP and asks for a revision. The worker then does the Job
+`revision.build` (`internal/publish`). It needs pgdb's `20270102090000_public_copy`.
+
+1. It fetches the ZIP and compares its SHA-256 with the announced one.
+2. It checks and unpacks it (`internal/bundle`), and looks for malware in every file
+   (`internal/scan`).
+3. It stores the files in a folder of their own for each try, `runs/<run>/<job>-<try>/`, and copies
+   those that anyone may read to `public/` and the same folder.
+4. It gives each lesson its id, adds the revision and ends the Job, in one transaction.
+
+If anything is wrong, nothing is published, the files are removed, and the author gets a Notice. The
+result of the Job lists each lesson with its id, and whether it is `new`, `kept` or `moved`. Authors
+should look at that after a rename _(assumed, `items` is not in commons)_.
+
+**Dates.** Those that were set in the UI win over the manifest, for the lesson as a whole, and the
+author gets a warning if the manifest has others. All other dates come from the manifest alone. A date
+counts as set in the UI if it was changed there: one that is saved again as it was does not.
+
+**Public files.** `run.rebuild_public` and `run.purge` make the files below `public/runs/<run>/` match
+what anyone may read of the run now: nothing if it is suspended or a draft, else its teasers, and
+more if it is open. They run in a queue of their own, so a takedown does not wait for a build. Approving
+a run asks for a rebuild too _(assumed, commons names other causes)_, as its teasers become public then.
+
+Not done yet:
+
+- The CDN is not purged, as none is connected. Public files may be cached for 5 minutes _(assumed)_,
+  so for that long a file can still be opened after a takedown.
+- A takedown whose Job fails three times, as when the store is down, leaves the public files there.
+  The Job is `failed` then, and the admins of the organization, or of the platform, get a Notice. See
+  `docs/sop-failed-jobs.md` in commons.
+- A worker that is killed while it does a `run.rebuild_public` may have written a public file just after
+  a takedown. It stays until the Job is taken up again, about 6 minutes later. After the third try, or
+  if the worker was only frozen and wakes up after another one did the Job, it stays until the next
+  change of access or upload.
+- All runs share one queue for public files, so a takedown waits for a rebuild that is in work.
+- A worker that is stopped during a build uses up one of its three tries. Once it has been silent for
+  5 minutes, a `run.rebuild_public` removes the public files that it left, and the next try the private
+  ones. After the last try the private ones stay, also if the store or the database was down then.
+- If a run is taken down and restored while a new revision is published, some of its public links can
+  be dead until the `run.rebuild_public` after it has run.
+- A run whose revision has no files in the store, as in the demo seed, makes `run.rebuild_public` fail
+  as soon as anything of it is public.
+- The folder `build-*` of a killed worker stays in `WORKER_DIR`. Remove it before the next start.
+- Links to the files of an old revision stop working after a new upload. Protected ones stop also if
+  only the dates are new. Learners get the new address when they load the outline again.
+- If the scanner goes away while the worker runs, a build waits 15 minutes for it in each of its three
+  tries. Then it fails, and the author reads only that there was an internal error.
+- When access is opened or a run is restored, its public links are there at once, but its files only
+  after the Job has run. If that fails three times, they stay dead until the next change or upload.
+- The audit event `run.purge` that commons asks for is not written. The one for the takedown is.
+- Builds from a commit, and the accessibility check.
+- The new revision is not sent to `search`.
 
 The ZIP needs a `manifest.json` that lists the lessons. Its name and form are _(assumed)_:
 
@@ -264,13 +321,14 @@ The ZIP needs a `manifest.json` that lists the lessons. Its name and form are _(
 
 - `version` is the version of this format.
 - `path` is a file, or a folder (with `/` at the end) and all that is in it. Every file must
-  belong to a lesson, as learners could not open it otherwise.
+  belong to a lesson, as learners could not open it otherwise. A folder needs an `index.html`, which
+  opens first _(assumed)_.
 - `kind` is `page`, `pdf`, `slides`, `video`, `audio` or `notebook`.
 - `flags` can have `teaser`, `preview` and `hidden`.
-- `starts_at` and `ends_at` are optional. Dates set in the UI win over them, as commons says; that
-  comes with the publishing step. A `schedule.yaml` is refused for now, and dates in
+- `starts_at` and `ends_at` are optional. A `schedule.yaml` is refused for now, and dates in
   the files themselves are not read.
 - `was` is for a renamed lesson: its path in revision `was_in`, which must be the current one.
+  If anyone saves new dates meanwhile, the build is refused, and `was_in` needs the new number.
   The lesson then keeps its id, and learners keep their progress. Take `was` away again in the
   next upload. Only the same ZIP may be sent again with it, as long as no id has moved since.
   To do the same rename once more, such as to undo a swap, first upload the course as it is in the
@@ -305,9 +363,10 @@ PCREMaxFileSize 2000M
 
 Measured on a laptop with ClamAV 1.5.5: about 1 GB of memory at rest. A file of 2,000 MB
 takes 4 minutes and up to 2.8 GB of memory. clamd also needs 6 GB of free space in its temporary folder for each scan
-at a time. When that is full, it may call a file clean that it could not unpack. `scan.Clamd.Check` proves that the scanner works, and finds out when
-one of the first six settings is missing. clamd never says when a file was too large for the last
-four. To run it, with a clamd that listens on TCP:
+at a time. When that is full, it may call a file clean that it could not unpack. The worker takes no
+course before it has proved that the scanner works (`scan.Clamd.Check`), which can take
+some minutes at each start. This finds out when one of the first six settings is missing. clamd never says when a file was too large for the last
+four. To run the check alone, with a clamd that listens on TCP:
 
 ```sh
 CLAMD_ADDRESS=tcp://127.0.0.1:3310 CLAMD_MAX=2097152000 go test -v -run RealClamd ./internal/scan
@@ -328,7 +387,8 @@ clamd has no password, so its port must not be open to others.
 | `internal/runs`, `internal/content`, `internal/access` | Run lifecycle, content reads, flow-3 access decisions |
 | `internal/enrolments` | Enrolments, progress, completion, certificates |
 | `internal/revisions`, `internal/questionbank`, `internal/uploads`, `internal/jobs` | Revision/question-bank builds, uploads, job rows |
-| `internal/bundle`, `internal/scan` | Checking and unpacking the ZIP of a course, and scanning it with ClamAV (not in use yet) |
+| `internal/bundle`, `internal/scan` | Checking and unpacking the ZIP of a course, and scanning it with ClamAV |
+| `internal/publish` | The Jobs that publish a course and keep its public files right |
 | `internal/platform` | Settings and audit log |
 | `internal/internalapi`, `internal/service` | Internal service endpoints and credentials |
 | `internal/auth`, `internal/authz`, `internal/reauth` | Token verification, `access_check()` grants, recent-sign-in checks |
@@ -351,6 +411,10 @@ To test with the row-level policies of `rbac`, apply its migrations after Core's
 that login, and the fixtures use `TEST_DATABASE_URL`. `TEST_WORKER_DATABASE_URL` does the same for
 the worker, with a member of `commons_worker`.
 
+The tests that publish a course keep the files in memory. With `TEST_S3_ENDPOINT`, `TEST_S3_BUCKET`,
+`TEST_S3_ACCESS_KEY` and `TEST_S3_SECRET_KEY` they use a real store, and `internal/uploads` tests its
+calls there too. Use a bucket made for this, as some files stay in it.
+
 The integration tests skip without `TEST_DATABASE_URL`, and `go test` still
 reports success. Latest validation, 2026-12-23: `go build`, `go vet`, `gofmt`
 and `go test -count=1 ./...` passed on PostgreSQL 18.7, on a seeded and an
@@ -371,16 +435,16 @@ and the documented service tokens, then run
 publishes free Docker images; SeaweedFS (`chrislusf/seaweedfs`, `weed server -s3`)
 works, with a bucket made by `s3.bucket.create -name uploads` in `weed shell`.
 
-Latest run, 2026-12-23, on pgdb `develop` Core migrations with the demo seed,
-`qa-setup.sql` and SeaweedFS: 180 requests and 323 assertions, none failed.
-No job worker exists, so question-bank versions and certificates are never
-made; the collection expects 404 for their reads until one does.
+Latest run, 2027-01-02, on Core and `rbac` migrations with the demo seed,
+`qa-setup.sql` and Versity S3 Gateway: 180 requests and 323 assertions, none failed.
+The worker makes no question-bank versions and no certificates yet; the
+collection expects 404 for their reads until it does.
 
 ## Not in this service
 
 Job workers (revision builds, question-bank builds, repository creation and access sync,
 certificate issue, erasure): this API only writes the queued `job` rows. `cmd/worker` can run
-them, but the work of each kind is still to be written. Guardian messages for minors are not built: the email path is
+them, and does so for the kinds named above. Guardian messages for minors are not built: the email path is
 not designed, and a Job kind for them is proposed in
 [docs/proposals](docs/proposals/m18-guardian-notify.md). The other proposals there cover
 `user.login` and the search limits.
