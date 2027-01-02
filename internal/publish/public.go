@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -87,16 +88,20 @@ func (p PublicCopy) Handle(ctx context.Context, job worker.Job) (worker.Save, er
 	return nil, errors.New("the run kept changing while its public files were put right")
 }
 
+// folderOfRun is the public folder of a Run, or is in it.
+var folderOfRun = regexp.MustCompile(`^public/runs/[0-9a-f-]{36}/`)
+
 // match removes what the public may not read, and copies what is missing.
 func (p PublicCopy) match(ctx context.Context, s state, have []uploads.Object) error {
 	root := "public/runs/" + s.run.ID + "/"
 	want := map[string]string{} // by public key, where it comes from
 	size := map[string]int64{}
+	missing := false
 	if s.revision != nil {
 		from := catalogue.RevisionPrefix(s.run.ID, s.revision.RevNo, s.revision.S3Prefix)
 		to := catalogue.PublicPrefix(s.run.ID, s.revision.RevNo, s.revision.S3Prefix)
 		if !strings.HasPrefix(to, root) { // one that was put in by hand
-			if strings.Count(to, "/") < 4 { // public/runs/<run>/<folder>/
+			if strings.Count(to, "/") < 4 || folderOfRun.MatchString(to) {
 				return fmt.Errorf("the revision has the folder %q, which may hold files of other runs", to)
 			}
 			more, err := p.Store.List(ctx, to)
@@ -110,6 +115,7 @@ func (p PublicCopy) match(ctx context.Context, s state, have []uploads.Object) e
 			if err != nil {
 				return err
 			}
+			missing = len(files) == 0
 			for _, f := range files {
 				if name := f.Key[len(from):]; isPublic(&s.run, s.revision.FindByPath(name)) {
 					want[to+name], size[to+name] = f.Key, f.Size
@@ -121,6 +127,8 @@ func (p PublicCopy) match(ctx context.Context, s state, have []uploads.Object) e
 	for _, f := range have {
 		if _, ok := want[f.Key]; ok && size[f.Key] == f.Size {
 			delete(want, f.Key) // it is there
+		} else if missing && s.publicName(f.Key) {
+			continue // the last copy that is left
 		} else if !ok && !(catalogue.IsPublicStatus(s.run.Status) && inOne(f.Key, s.building)) {
 			gone = append(gone, f.Key)
 		}
@@ -129,7 +137,16 @@ func (p PublicCopy) match(ctx context.Context, s state, have []uploads.Object) e
 	if err := p.Store.Delete(ctx, gone); err != nil {
 		return err
 	}
+	if missing {
+		return fmt.Errorf("revision %d has no files in the store, so its public copy cannot be made", s.revision.RevNo)
+	}
 	return copyAll(ctx, p.Store, want)
+}
+
+// publicName says whether the key is of a file that the public may read now.
+func (s state) publicName(key string) bool {
+	name, ok := strings.CutPrefix(key, catalogue.PublicPrefix(s.run.ID, s.revision.RevNo, s.revision.S3Prefix))
+	return ok && isPublic(&s.run, s.revision.FindByPath(name))
 }
 
 // inOne says whether the public file is a copy of one in these folders.

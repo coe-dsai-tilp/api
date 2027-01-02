@@ -283,11 +283,14 @@ Not done yet:
 - The CDN is not purged, as none is connected. Public files may be cached for 5 minutes _(assumed)_,
   so for that long a file can still be opened after a takedown.
 - A takedown whose Job fails three times, as when the store is down, leaves the public files there.
-  The Job is `failed` then, and the one who started it gets a Notice. See `docs/sop-failed-jobs.md`
-  in commons.
+  The Job is `failed` then, and the admins of the organization get a Notice. See
+  `docs/sop-failed-jobs.md` in commons.
+- A worker that is killed while it does a `run.rebuild_public` may have written a public file just after
+  a takedown. It stays until the Job is taken up again, after 5 minutes of silence. All runs share this
+  queue, so a takedown waits for a rebuild that is in work.
 - A worker that is stopped during a build uses up one of its three tries. Once it has been silent for
   5 minutes, a `run.rebuild_public` removes the public files that it left, and the next try the private
-  ones. After the last try the private ones stay.
+  ones. After the last try the private ones stay, also if the store or the database was down then.
 - If a run is taken down and restored while a new revision is published, some of its public links can
   be dead until the `run.rebuild_public` after it has run.
 - The folder `build-*` of a killed worker stays in `WORKER_DIR`. Remove it before the next start.

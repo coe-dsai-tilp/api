@@ -578,6 +578,68 @@ func TestLostJob(t *testing.T) {
 	}
 }
 
+// What a person did in the database must not cost the files of a course.
+func TestEditedByHand(t *testing.T) {
+	p := setupPublish(t)
+	job := p.upload(course, courseFiles...)
+	p.work(job, "succeeded 1")
+	p.approve()
+	p.copies()
+	const public = "intro/a.css intro/index.html"
+	rebuild := func() error {
+		t.Helper()
+		id := p.scalar(`INSERT INTO job (kind, run_id, status, attempts, started_at) VALUES ('run.rebuild_public', $1, 'processing', 1, now()) RETURNING id::text`, p.id)
+		_, err := publish.PublicCopy{Pool: p.builder.Pool, Store: p.store}.Handle(t.Context(), worker.Job{ID: id, Kind: "run.rebuild_public", RunID: &p.id, Attempt: 1})
+		p.exec(`UPDATE job SET status = 'failed', finished_at = now(), problem = '{"title": "x"}' WHERE id = $1`, id)
+		return err
+	}
+	edit := func(prefix string) {
+		t.Helper()
+		p.exec(`DO $$ BEGIN SET LOCAL session_replication_role = replica;
+			UPDATE run SET revisions = jsonb_set(revisions, '{0,s3_prefix}', '"` + prefix + `"') WHERE id = '` + p.id + `'; END $$`)
+	}
+
+	// The Job that published the course is queued again.
+	p.exec(`DO $$ BEGIN SET LOCAL session_replication_role = replica;
+		UPDATE job SET status = 'queued', started_at = NULL, finished_at = NULL, result = NULL, updated_at = now() - interval '1 hour' WHERE id = '` + job + `'; END $$`)
+	if s := fmt.Sprint(p.work(job, "failed 2")["problem"]); !strings.Contains(s, "published already") {
+		t.Errorf("queued again: %s", s)
+	}
+	p.want("files", p.files("runs/"), allFiles)
+	p.want("public files", p.files("public/runs/"), public)
+
+	// The revision names a folder that others use too.
+	mine := p.scalar(`SELECT revisions -> 0 ->> 's3_prefix' FROM run WHERE id = $1`, p.id)
+	for _, prefix := range []string{"runs/", "/", "runs/x/", "runs/11111111-2222-3333-4444-555555555555/1/"} {
+		edit(prefix)
+		if err := rebuild(); err == nil || !strings.Contains(err.Error(), "other runs") {
+			t.Errorf("%q: %v", prefix, err)
+		}
+	}
+	edit(mine)
+	p.want("still there", p.files("public/runs/"), public)
+
+	// The private files are gone. What is public stays, unless it may not.
+	all, err := p.store.List(t.Context(), mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range all {
+		if err := p.store.Delete(t.Context(), []string{o.Key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rebuild(); err == nil || !strings.Contains(err.Error(), "no files in the store") {
+		t.Errorf("no files: %v", err)
+	}
+	p.want("the last copy", p.files("public/runs/"), public)
+	p.exec(`UPDATE run SET status = 'suspended', meta = meta || '{"suspended_from": "running"}' WHERE id = $1`, p.id)
+	if err := rebuild(); err != nil {
+		t.Errorf("taken down: %v", err)
+	}
+	p.want("taken down", p.files("public/runs/"), "")
+}
+
 // A worker was killed during the first try. The second one takes its files away.
 func TestSecondTry(t *testing.T) {
 	p := setupPublish(t)

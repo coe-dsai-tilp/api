@@ -96,6 +96,12 @@ func (b Builder) Handle(ctx context.Context, job worker.Job) (save worker.Save, 
 		// A build of a commit has none, as the forge is not there yet.
 		return nil, web.Problem(web.UploadUnusable, "There is no uploaded file to build from. Upload the course as a ZIP.")
 	}
+	// Someone queued a Job again by hand that is done. Its files are in use.
+	for _, r := range in.revisions {
+		if strings.HasPrefix(r.S3Prefix, "runs/"+in.run.ID+"/"+job.ID+"-") {
+			return nil, web.Problem(web.UploadUnusable, "This upload is published already.")
+		}
+	}
 	// A worker that was killed left the files of its try. Nobody uses them.
 	for try := 1; try < job.Attempt; try++ {
 		if folder, ok := strings.CutSuffix(in.prefix, fmt.Sprintf("-%d/", job.Attempt)); ok {
